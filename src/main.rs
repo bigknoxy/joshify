@@ -379,6 +379,25 @@ fn spawn_remote_command(
     });
 }
 
+/// Outcome of one `current_playback` request: the context, or the error text.
+type PollResult = Result<Option<rspotify::model::CurrentPlaybackContext>, String>;
+
+/// Fetch the playback state in a task so the UI loop never awaits the network.
+/// The client lock is released before the result is sent.
+fn spawn_poll(
+    client: &Arc<Mutex<joshify::api::SpotifyClient>>,
+    tx: tokio::sync::mpsc::Sender<PollResult>,
+) {
+    let c = client.clone();
+    tokio::spawn(async move {
+        let result = {
+            let guard = c.lock().await;
+            guard.current_playback().await.map_err(|e| e.to_string())
+        };
+        let _ = tx.send(result).await;
+    });
+}
+
 /// Milliseconds since the Unix epoch - the clock the progress ticker runs on.
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -725,6 +744,8 @@ struct App {
     current_context: Option<PlaybackContext>,
     status_message: Option<StatusMessage>,
     last_poll_ms: u64,
+    /// A playback poll is running in a spawned task.
+    poll_in_flight: bool,
     poll_interval_ms: u64,
     last_progress_tick_ms: u64,
     last_frame_time_ms: u64,
@@ -789,6 +810,7 @@ impl App {
             current_context: None,
             status_message: None,
             last_poll_ms: 0,
+            poll_in_flight: false,
             poll_interval_ms: 2000,
             last_progress_tick_ms: 0,
             last_frame_time_ms: 0,
@@ -872,19 +894,37 @@ impl App {
         }
     }
 
-    async fn poll_playback(
+    /// Mark a poll as started. False when one is already in flight, so a slow
+    /// request can never queue a second one behind it.
+    fn try_begin_poll(&mut self) -> bool {
+        if self.poll_in_flight {
+            return false;
+        }
+        self.poll_in_flight = true;
+        true
+    }
+
+    /// Mark the in-flight poll as finished (its result was applied).
+    fn end_poll(&mut self) {
+        self.poll_in_flight = false;
+    }
+
+    /// Apply a finished poll to the UI state. Never touches the network, so
+    /// the draw loop is not blocked by it. Returns true when the caller
+    /// should advance playback (the track ended or playback vanished).
+    fn apply_poll_result(
         &mut self,
-        client: &Arc<Mutex<joshify::api::SpotifyClient>>,
+        result: PollResult,
         tx_art: &tokio::sync::mpsc::Sender<(String, Vec<u8>)>,
-    ) {
+    ) -> bool {
+        let mut advance = false;
         // Store previous state for change detection
         let old_track_uri = self.player_state.current_track_uri.clone();
         let old_is_playing = self.player_state.is_playing;
         let old_progress_ms = self.player_state.progress_ms;
         let old_duration_ms = self.player_state.duration_ms;
 
-        let client_guard = client.lock().await;
-        match client_guard.current_playback().await {
+        match result {
             Ok(Some(ctx)) => {
                 // Rebuild from the API response, then reconcile album art with
                 // the previous state: same track keeps its fetched payloads,
@@ -912,7 +952,7 @@ impl App {
                         // If we have a context and track changed while playing,
                         // update our queue position tracking
                         if new_is_playing && self.playback_mode == PlaybackMode::Remote {
-                            self.handle_remote_track_advance().await;
+                            self.handle_remote_track_advance();
                         }
                     }
                 }
@@ -928,7 +968,7 @@ impl App {
                             old_progress_ms,
                             old_duration_ms
                         );
-                        self.trigger_remote_advance(client).await;
+                        advance = true;
                     } else {
                         tracing::debug!(
                             "Playback stopped (progress: {}ms / {}ms, near_end: {})",
@@ -991,7 +1031,7 @@ impl App {
 
                     // If we were playing and now there's nothing, try to advance
                     if self.playback_mode == PlaybackMode::Remote {
-                        self.trigger_remote_advance(client).await;
+                        advance = true;
                     }
                 }
 
@@ -1013,11 +1053,12 @@ impl App {
                 }
             }
         }
+        advance
     }
 
     /// Handle track auto-advance in remote mode
     /// Called when Spotify advances to the next track within a context
-    async fn handle_remote_track_advance(&mut self) {
+    fn handle_remote_track_advance(&mut self) {
         // Advance our internal queue tracking to stay in sync with Spotify
         let queue = self.queue_state.playback_queue_mut();
         if queue.has_context() {
@@ -1034,7 +1075,7 @@ impl App {
 
     /// Trigger next track in remote mode
     /// Called when current track ends and we need to continue playback
-    async fn trigger_remote_advance(&mut self, client: &Arc<Mutex<joshify::api::SpotifyClient>>) {
+    fn trigger_remote_advance(&mut self, client: &Arc<Mutex<joshify::api::SpotifyClient>>) {
         // Check if we have items in the up_next queue
         let next_from_queue = {
             let queue = self.queue_state.playback_queue_mut();
@@ -1707,6 +1748,9 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
     // Channel for album art data (128 capacity for bursty loads)
     let (tx_art, mut rx_art) = tokio::sync::mpsc::channel::<(String, Vec<u8>)>(128);
 
+    // Playback polls run in a task; at most one is in flight (see try_begin_poll)
+    let (tx_poll, mut rx_poll) = tokio::sync::mpsc::channel::<PollResult>(2);
+
     // Channel for playback results from spawned command tasks
     let (tx_play, mut rx_play) = tokio::sync::mpsc::channel::<PlaybackFeedback>(32);
 
@@ -1739,10 +1783,18 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
         // Poll playback state at interval (only when in remote mode)
         if let Some(ref client) = client {
             if now - app.last_poll_ms >= app.poll_interval_ms {
-                if app.playback_mode == PlaybackMode::Remote {
-                    app.poll_playback(client, &tx_art).await;
+                if app.playback_mode == PlaybackMode::Remote && app.try_begin_poll() {
+                    spawn_poll(client, tx_poll.clone());
                 }
                 app.last_poll_ms = now;
+            }
+        }
+        while let Ok(result) = rx_poll.try_recv() {
+            app.end_poll();
+            if app.playback_mode == PlaybackMode::Remote && app.apply_poll_result(result, &tx_art) {
+                if let Some(ref client) = client {
+                    app.trigger_remote_advance(client);
+                }
             }
         }
 
@@ -5834,8 +5886,6 @@ mod local_startup_tests {
         assert!(msg.contains("PulseAudio"), "{msg}");
     }
 
-    /// A device chosen with 'd' while the local player was still starting is
-    /// the user's decision; readiness must not flip them back.
     #[tokio::test(start_paused = true)]
     async fn starting_new_search_aborts_previous() {
         let mut app = App::new();
@@ -5854,6 +5904,98 @@ mod local_startup_tests {
         assert!(!app.search_task.as_ref().unwrap().is_finished());
     }
 
+    /// A playback context for one track, built from Spotify's wire format.
+    fn playback_context(
+        track_id: &str,
+        is_playing: bool,
+    ) -> rspotify::model::CurrentPlaybackContext {
+        let artist = serde_json::json!({
+            "external_urls": {}, "href": null, "id": "4Z8W4fKeB5YxbusRsdQVPb",
+            "name": "Artist", "type": "artist"
+        });
+        serde_json::from_value(serde_json::json!({
+            "device": {
+                "id": "dev1", "is_active": true, "is_private_session": false,
+                "is_restricted": false, "name": "Kitchen", "type": "Speaker",
+                "volume_percent": 50
+            },
+            "repeat_state": "off",
+            "shuffle_state": false,
+            "context": null,
+            "timestamp": 0,
+            "progress_ms": 1000,
+            "is_playing": is_playing,
+            "item": {
+                "type": "track",
+                "album": {
+                    "album_type": "album", "artists": [artist.clone()],
+                    "available_markets": [], "external_urls": {}, "href": null,
+                    "id": "4aawyAB9vmqN3uQ7FjRGTy", "images": [], "name": "Album",
+                    "release_date": "2020-01-01", "release_date_precision": "day"
+                },
+                "artists": [artist],
+                "available_markets": [], "disc_number": 1, "duration_ms": 200000,
+                "explicit": false, "external_ids": {}, "external_urls": {},
+                "href": null, "id": track_id, "is_local": false, "name": "Song",
+                "popularity": 50, "preview_url": null, "track_number": 1
+            },
+            "currently_playing_type": "track",
+            "actions": { "disallows": {} }
+        }))
+        .expect("valid playback context")
+    }
+
+    #[test]
+    fn apply_poll_result_updates_track_uri() {
+        let mut app = App::new();
+        let (tx_art, _rx_art) = tokio::sync::mpsc::channel(4);
+
+        let advance = app.apply_poll_result(
+            Ok(Some(playback_context("11dFghVXANMlKmJXsNCbNl", true))),
+            &tx_art,
+        );
+
+        assert!(!advance);
+        assert_eq!(
+            app.player_state.current_track_uri.as_deref(),
+            Some("spotify:track:11dFghVXANMlKmJXsNCbNl")
+        );
+        assert!(app.player_state.is_playing);
+    }
+
+    #[test]
+    fn apply_poll_result_error_keeps_state_and_reports() {
+        let mut app = App::new();
+        let (tx_art, _rx_art) = tokio::sync::mpsc::channel(4);
+        app.apply_poll_result(
+            Ok(Some(playback_context("11dFghVXANMlKmJXsNCbNl", true))),
+            &tx_art,
+        );
+
+        let advance = app.apply_poll_result(Err("boom".to_string()), &tx_art);
+
+        assert!(!advance);
+        assert_eq!(
+            app.player_state.current_track_uri.as_deref(),
+            Some("spotify:track:11dFghVXANMlKmJXsNCbNl")
+        );
+        assert_eq!(
+            app.status_message.as_ref().map(|m| m.text.as_str()),
+            Some("Playback error: boom")
+        );
+    }
+
+    #[test]
+    fn poll_in_flight_flag_prevents_double_spawn() {
+        let mut app = App::new();
+        assert!(app.try_begin_poll());
+        assert!(!app.try_begin_poll());
+        app.end_poll();
+        assert!(app.try_begin_poll());
+    }
+
+    /// A device chosen with 'd' while the local player was still starting is
+    /// the user's decision; readiness must not flip them back.
     #[tokio::test]
     async fn a_user_who_went_remote_while_starting_stays_remote() {
         let mut app = App::new();
