@@ -25,10 +25,7 @@ pub struct SecureCredentials {
 
 impl SecureCredentials {
     pub fn is_expired(&self) -> bool {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|dur| dur.as_secs() >= self.expires_at)
-            .unwrap_or(true)
+        crate::auth::is_expired_now(self.expires_at)
     }
 }
 
