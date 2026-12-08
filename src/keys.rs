@@ -4,9 +4,10 @@
 //! answers "which logical action does this key press mean?" so the mapping
 //! can be unit tested without a terminal.
 //!
-//! Overlays that capture input (the search box and the device picker) keep
-//! their own handlers. While one of those is active only the quit chord is
-//! mapped here and every other key returns `None`.
+//! The search box captures every key, so while it is active only the quit
+//! chord is mapped here. The device picker consumes movement, Enter and `d`
+//! itself and lets every other key fall through to the global handlers, so
+//! only those keys are suppressed while it is open.
 
 use crate::input::is_quit_key;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -61,7 +62,7 @@ pub struct KeyContext {
     pub search_active: bool,
     /// The help overlay is visible. Global keys still work while it is open.
     pub help_open: bool,
-    /// The device picker is visible and has its own key handler.
+    /// The device picker is visible; it consumes movement, Enter and `d`.
     pub device_selector_open: bool,
 }
 
@@ -75,7 +76,7 @@ pub fn map_key(ctx: &KeyContext, key: KeyEvent) -> Option<Action> {
     if is_quit_key(key.code, key.modifiers, ctx.search_active) {
         return Some(Action::Quit);
     }
-    if ctx.search_active || ctx.device_selector_open {
+    if ctx.search_active {
         return None;
     }
     if key
@@ -106,6 +107,15 @@ pub fn map_key(ctx: &KeyContext, key: KeyEvent) -> Option<Action> {
         KeyCode::Char('Q') => Some(Action::ToggleQueue),
         _ => None,
     }
+    .filter(|action| !(ctx.device_selector_open && picker_consumes(*action)))
+}
+
+/// Actions the device picker handles itself while it is open.
+fn picker_consumes(action: Action) -> bool {
+    matches!(
+        action,
+        Action::MoveUp | Action::MoveDown | Action::Activate | Action::OpenDevices
+    )
 }
 
 #[cfg(test)]
@@ -254,7 +264,11 @@ mod tests {
         };
         assert_eq!(map_key(&c, ch('j')), None);
         assert_eq!(map_key(&c, press(KeyCode::Enter)), None);
+        assert_eq!(map_key(&c, ch('d')), None);
         assert_eq!(map_key(&c, ch('q')), Some(Action::Quit));
+        // Everything else falls through to the global handlers.
+        assert_eq!(map_key(&c, ch(' ')), Some(Action::TogglePlayPause));
+        assert_eq!(map_key(&c, ch('n')), Some(Action::NextTrack));
     }
 
     #[test]
