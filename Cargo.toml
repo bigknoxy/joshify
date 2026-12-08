@@ -2,6 +2,7 @@
 name = "joshify"
 version = "0.8.10"
 edition = "2021"
+rust-version = "1.95"
 
 [dependencies]
 # Only for geteuid(): /proc/self/status is Linux-only and macOS is a shipped target.
