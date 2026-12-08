@@ -121,14 +121,20 @@ impl CredentialStore for MemoryStore {
     }
 }
 
+/// Parse a stored credentials blob. A corrupt or wrongly shaped blob yields
+/// `None` so callers can fall back to other storage; the blob is never logged.
+pub fn parse_stored_credentials(json: &str) -> Option<SecureCredentials> {
+    serde_json::from_str::<SecureCredentials>(json)
+        .map_err(|e| {
+            tracing::warn!("Ignoring corrupt keyring credentials: {e}");
+        })
+        .ok()
+}
+
 /// Load and parse credentials from any store.
 pub fn get_credentials_from(store: &dyn CredentialStore) -> Result<Option<SecureCredentials>> {
     match store.get()? {
-        Some(json) => {
-            let creds =
-                serde_json::from_str(&json).context("Failed to parse credentials from keyring")?;
-            Ok(Some(creds))
-        }
+        Some(json) => Ok(parse_stored_credentials(&json)),
         None => Ok(None),
     }
 }
@@ -161,7 +167,10 @@ pub fn is_keyring_available() -> bool {
     if keyring_disabled() {
         return false;
     }
-    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).is_ok()
+    match keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER) {
+        Ok(entry) => matches!(entry.get_password(), Ok(_) | Err(keyring::Error::NoEntry)),
+        Err(_) => false,
+    }
 }
 
 /// Load credentials - tries keyring first, falls back to file
@@ -214,6 +223,20 @@ mod tests {
             refresh_token: Some("r".to_string()),
             expires_at: 5,
         }
+    }
+
+    #[test]
+    fn corrupt_blob_is_none_not_err() {
+        let store = MemoryStore::default();
+        store.set("{not json").unwrap();
+        assert!(get_credentials_from(&store).unwrap().is_none());
+    }
+
+    #[test]
+    fn blob_with_wrong_shape_is_none() {
+        let store = MemoryStore::default();
+        store.set("{\"foo\":1}").unwrap();
+        assert!(get_credentials_from(&store).unwrap().is_none());
     }
 
     #[test]
