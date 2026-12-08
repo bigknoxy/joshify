@@ -16,48 +16,17 @@ use joshify::ui::{
     },
 };
 
-/// Navigation items (mirroring src/state/app_state.rs)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum NavItem {
-    Home,
-    Search,
-    Library,
-    Playlists,
-    LikedSongs,
-}
-
-impl NavItem {
-    fn all() -> &'static [NavItem] {
-        &[
-            NavItem::Home,
-            NavItem::Search,
-            NavItem::Library,
-            NavItem::Playlists,
-            NavItem::LikedSongs,
-        ]
-    }
-
-    fn label(&self) -> &'static str {
-        match self {
-            NavItem::Home => "Home",
-            NavItem::Search => "Search",
-            NavItem::Library => "Library",
-            NavItem::Playlists => "Playlists",
-            NavItem::LikedSongs => "Liked Songs",
-        }
-    }
-}
+use joshify::state::app_state::NavItem;
 
 #[test]
 fn test_nav_item_all() {
     let items = NavItem::all();
-    assert_eq!(items.len(), 5);
+    assert_eq!(items.len(), 4);
 }
 
 #[test]
 fn test_nav_item_label() {
     assert_eq!(NavItem::Home.label(), "Home");
-    assert_eq!(NavItem::Search.label(), "Search");
     assert_eq!(NavItem::Library.label(), "Library");
     assert_eq!(NavItem::Playlists.label(), "Playlists");
     assert_eq!(NavItem::LikedSongs.label(), "Liked Songs");
