@@ -114,41 +114,16 @@ impl CliArgs {
 
         while i < cli_args.len() {
             match cli_args[i].as_str() {
-                "--client-id" => {
-                    if i + 1 < cli_args.len() {
-                        args.client_id = Some(cli_args[i + 1].clone());
-                        i += 2;
-                    } else {
-                        i += 1;
-                    }
-                }
-                "--client-secret" => {
-                    if i + 1 < cli_args.len() {
-                        args.client_secret = Some(cli_args[i + 1].clone());
-                        i += 2;
-                    } else {
-                        i += 1;
-                    }
-                }
-                "--access-token" => {
-                    if i + 1 < cli_args.len() {
-                        args.access_token = Some(cli_args[i + 1].clone());
-                        i += 2;
-                    } else {
-                        i += 1;
-                    }
-                }
-                "--refresh-token" => {
-                    if i + 1 < cli_args.len() {
-                        args.refresh_token = Some(cli_args[i + 1].clone());
-                        i += 2;
-                    } else {
-                        i += 1;
-                    }
-                }
-                "--redirect-uri" => {
-                    if i + 1 < cli_args.len() {
-                        args.redirect_uri = Some(cli_args[i + 1].clone());
+                flag @ ("--client-id" | "--client-secret" | "--access-token"
+                | "--refresh-token" | "--redirect-uri") => {
+                    if let Some(value) = cli_args.get(i + 1).cloned() {
+                        match flag {
+                            "--client-id" => args.client_id = Some(value),
+                            "--client-secret" => args.client_secret = Some(value),
+                            "--access-token" => args.access_token = Some(value),
+                            "--refresh-token" => args.refresh_token = Some(value),
+                            _ => args.redirect_uri = Some(value),
+                        }
                         i += 2;
                     } else {
                         i += 1;
