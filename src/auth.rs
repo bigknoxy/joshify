@@ -263,8 +263,28 @@ pub fn save_oauth_config_to(dir: &Path, config: &OAuthConfig) -> Result<()> {
     Ok(())
 }
 
-/// Build Spotify OAuth URL
-pub fn get_oauth_url(config: &OAuthConfig) -> Result<String> {
+/// Generate a random anti-CSRF `state` value: 32 ASCII alphanumeric characters
+pub fn generate_state() -> String {
+    use rand::distributions::Alphanumeric;
+    use rand::Rng;
+
+    rand::thread_rng()
+        .sample_iter(&Alphanumeric)
+        .take(32)
+        .map(char::from)
+        .collect()
+}
+
+/// True only when the callback echoed back exactly the `state` we sent
+pub fn state_matches(expected: &str, got: Option<&str>) -> bool {
+    match got {
+        None => false,
+        Some(got_value) => expected == got_value,
+    }
+}
+
+/// Build Spotify OAuth URL carrying the given anti-CSRF `state`
+pub fn get_oauth_url_with_state(config: &OAuthConfig, state: &str) -> Result<String> {
     let scopes = [
         "user-read-playback-state",
         "user-modify-playback-state",
@@ -289,7 +309,8 @@ pub fn get_oauth_url(config: &OAuthConfig) -> Result<String> {
         .append_pair("client_id", &config.client_id)
         .append_pair("response_type", "code")
         .append_pair("redirect_uri", &config.redirect_uri)
-        .append_pair("scope", &scopes);
+        .append_pair("scope", &scopes)
+        .append_pair("state", state);
 
     Ok(url.to_string())
 }
@@ -453,7 +474,10 @@ async fn wait_for_code(
 }
 
 /// Run a local HTTP server to receive the OAuth callback
-pub async fn run_oauth_callback_server(config: &OAuthConfig) -> Result<String> {
+pub async fn run_oauth_callback_server(
+    config: &OAuthConfig,
+    expected_state: &str,
+) -> Result<String> {
     use bytes::Bytes;
     use http_body_util::Full;
     use hyper::server::conn::http1;
@@ -463,6 +487,7 @@ pub async fn run_oauth_callback_server(config: &OAuthConfig) -> Result<String> {
     use tokio::sync::mpsc;
 
     let (port, callback_path) = parse_redirect(&config.redirect_uri)?;
+    let expected_state = expected_state.to_string();
 
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr).await.context(format!(
@@ -484,11 +509,13 @@ pub async fn run_oauth_callback_server(config: &OAuthConfig) -> Result<String> {
             let stream = hyper_util::rt::TokioIo::new(stream);
             let tx = tx.clone();
             let callback_path = callback_path.clone();
+            let expected_state = expected_state.clone();
 
             let service = service_fn(move |req: Request<hyper::body::Incoming>| {
                 let uri = req.uri().clone();
                 let tx = tx.clone();
                 let callback_path = callback_path.clone();
+                let expected_state = expected_state.clone();
                 async move {
                     if uri.path() == callback_path {
                         let html = |status: StatusCode, page: &'static str| {
@@ -499,6 +526,11 @@ pub async fn run_oauth_callback_server(config: &OAuthConfig) -> Result<String> {
                                 .expect("static response builder should never fail")
                         };
                         match parse_callback_query(uri.query().unwrap_or("")) {
+                            CallbackResult::Code { state, .. }
+                                if !state_matches(&expected_state, state.as_deref()) =>
+                            {
+                                return Ok(html(StatusCode::BAD_REQUEST, "State mismatch"));
+                            }
                             CallbackResult::Code { code, .. } => {
                                 let _ = tx.send(Ok(code)).await;
                                 return Ok::<_, hyper::Error>(html(StatusCode::OK, success_page()));
@@ -748,5 +780,31 @@ mod tests {
     fn deny_page_mentions_setup() {
         assert!(denied_page().contains("joshify --setup"));
         assert!(success_page().contains("Joshify is authorized"));
+    }
+
+    #[test]
+    fn generate_state_is_32_alnum_and_unique() {
+        let (a, b) = (generate_state(), generate_state());
+        assert_ne!(a, b);
+        assert_eq!(a.len(), 32);
+        assert!(a.chars().all(|c| c.is_ascii_alphanumeric()));
+    }
+
+    #[test]
+    fn oauth_url_contains_state() {
+        let cfg = OAuthConfig {
+            client_id: "id".into(),
+            client_secret: "secret".into(),
+            redirect_uri: "http://127.0.0.1:8888/callback".into(),
+        };
+        let url = url::Url::parse(&get_oauth_url_with_state(&cfg, "abc").unwrap()).unwrap();
+        assert!(url.query_pairs().any(|(k, v)| k == "state" && v == "abc"));
+    }
+
+    #[test]
+    fn state_matches_rejects_none_and_wrong() {
+        assert!(!state_matches("abc", None));
+        assert!(!state_matches("abc", Some("x")));
+        assert!(state_matches("abc", Some("abc")));
     }
 }
