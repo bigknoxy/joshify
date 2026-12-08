@@ -21,6 +21,8 @@ pub mod overlays;
 pub mod player_bar;
 pub mod sidebar;
 pub mod status_bar;
+#[cfg(test)]
+pub mod test_util;
 pub mod theme;
 
 pub use device_selector::render_device_selector;

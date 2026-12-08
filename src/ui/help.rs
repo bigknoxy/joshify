@@ -278,8 +278,8 @@ pub fn render_help_overlay(
     state: &mut HelpOverlayState,
 ) {
     // Calculate overlay dimensions (70% of screen, min 50x20, max 80x40)
-    let overlay_width = (area.width as f32 * 0.75).clamp(50.0, 80.0) as u16;
-    let overlay_height = (area.height as f32 * 0.8).clamp(20.0, 40.0) as u16;
+    let overlay_width = ((area.width as f32 * 0.75).clamp(50.0, 80.0) as u16).min(area.width);
+    let overlay_height = ((area.height as f32 * 0.8).clamp(20.0, 40.0) as u16).min(area.height);
     let overlay_x = (area.width - overlay_width) / 2;
     let overlay_y = (area.height - overlay_height) / 2;
     let overlay_area = Rect::new(overlay_x, overlay_y, overlay_width, overlay_height);
@@ -498,5 +498,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn help_overlay_lists_quit_and_search() {
+        let content = HelpContent::joshify_help();
+        let mut state = HelpOverlayState::default();
+        let out = crate::ui::test_util::render_to_string(100, 45, |f| {
+            render_help_overlay(f, f.area(), &content, &mut state);
+        });
+        assert!(out.contains("Quit"), "{out}");
+        assert!(out.contains('/'), "{out}");
+    }
+
+    #[test]
+    fn help_overlay_survives_a_small_terminal() {
+        let content = HelpContent::joshify_help();
+        let mut state = HelpOverlayState::default();
+        let _ = crate::ui::test_util::render_to_string(40, 10, |f| {
+            render_help_overlay(f, f.area(), &content, &mut state);
+        });
     }
 }

@@ -628,4 +628,23 @@ mod tests {
             "Unselected item should contain 'Library'"
         );
     }
+
+    #[test]
+    fn sidebar_lists_all_nav_items() {
+        let mut cache = LayoutCache::new();
+        let out = crate::ui::test_util::render_to_string(80, 24, |f| {
+            render_sidebar(f, Rect::new(0, 0, 30, 24), NavItem::Home, true, &mut cache);
+        });
+        for label in ["Home", "Library", "Playlists", "Liked Songs"] {
+            assert!(out.contains(label), "missing {label:?} in:\n{out}");
+        }
+    }
+
+    #[test]
+    fn sidebar_renders_on_a_tiny_terminal() {
+        let mut cache = LayoutCache::new();
+        let _ = crate::ui::test_util::render_to_string(40, 10, |f| {
+            render_sidebar(f, Rect::new(0, 0, 20, 10), NavItem::Home, false, &mut cache);
+        });
+    }
 }

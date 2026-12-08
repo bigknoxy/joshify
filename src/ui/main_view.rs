@@ -1265,4 +1265,42 @@ mod tests {
         assert!(text.contains("Not connected to Spotify"));
         assert!(text.contains("joshify --setup"));
     }
+
+    #[test]
+    fn empty_track_list_says_no_tracks_found() {
+        let mut cache = LayoutCache::new();
+        let out = crate::ui::test_util::render_to_string(80, 24, |f| {
+            render_track_list(
+                f,
+                f.area(),
+                &[],
+                0,
+                0,
+                "Tracks",
+                Color::Reset,
+                None,
+                None,
+                &mut cache,
+            );
+        });
+        assert!(out.contains("No tracks found"), "{out}");
+    }
+
+    #[test]
+    fn empty_playlist_list_says_no_playlists_found() {
+        let mut cache = LayoutCache::new();
+        let out = crate::ui::test_util::render_to_string(80, 24, |f| {
+            render_playlist_list(
+                f,
+                f.area(),
+                &[],
+                0,
+                0,
+                "Playlists",
+                Color::Reset,
+                &mut cache,
+            );
+        });
+        assert!(out.contains("No playlists found"), "{out}");
+    }
 }
