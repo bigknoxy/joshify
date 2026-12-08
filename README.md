@@ -216,6 +216,9 @@ Or write the two config files directly. Both live in
 }
 ```
 
+> joshify creates the directory with mode `0700` and writes `config.json` and
+> `credentials.json` with mode `0600`, tightening existing files on save.
+
 > `config.toml` in the same directory is a **different** file for audio, UI and
 > keybinding preferences. It holds no credentials.
 
