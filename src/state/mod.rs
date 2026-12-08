@@ -17,6 +17,7 @@ pub mod navigation_stack;
 pub mod player_state;
 pub mod queue_state;
 pub mod search_state;
+pub mod status;
 
 // Re-export specific items for public use
 pub use app_state::{ContentState, FocusTarget, NavItem};

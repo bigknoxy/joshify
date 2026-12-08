@@ -188,6 +188,10 @@ clicking Deny in the browser ends the wait immediately with a clear message.
 If a saved session has expired but includes a refresh token, `joshify --setup`
 renews it silently and only opens the browser when the refresh fails.
 
+If sign-in fails when the TUI starts, the status line says what to do (for example
+`Your Spotify login expired. Run: joshify --setup`) and the Home pane shows a
+`Not connected to Spotify` banner with the log location until you are connected.
+
 Unknown options and value flags without a value are rejected with exit code 2
 (for example `joshify --setpu`). Both `--client-id abc` and `--client-id=abc` work.
 
@@ -278,6 +282,10 @@ Or write the two config files directly. Both live in
 Joshify probes the audio device at startup and tells you in the status bar when
 it has fallen back to remote-only, rather than claiming local playback and
 playing silence.
+
+The status bar is always visible on the top row with a `? help` hint at the
+right. Info messages disappear after 4 seconds and warnings after 6; errors stay
+until replaced.
 
 ## 🎮 Quick Start
 
@@ -380,6 +388,16 @@ Press `T` to cycle through themes:
 | Nord | Arctic North blue theme |
 | Tokyo Night | Dark blue-purple theme |
 | Dracula | Classic dark theme |
+
+## Logging
+
+Joshify appends to `~/.cache/joshify/joshify.log` (mode 0600), so the previous
+session's log is still there after a crash. The default level is `INFO` for
+joshify and `WARN` for dependencies. Set `RUST_LOG` to change it, for example
+`RUST_LOG=joshify=debug joshify`.
+
+Log lines are written on a background thread, and at startup a log larger than
+10 MB is rotated (up to 5 older files are kept).
 
 ## 📚 Documentation
 

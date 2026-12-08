@@ -801,7 +801,15 @@ pub fn render_main_view(
                         Catppuccin::warning().add_modifier(Modifier::BOLD),
                     ),
                     Line::from(""),
-                    Line::styled("  Press 'c' to configure credentials", Catppuccin::text()),
+                    Line::styled(
+                        "  Run: joshify --setup",
+                        Catppuccin::text().add_modifier(Modifier::BOLD),
+                    ),
+                    Line::from(""),
+                    Line::styled(
+                        format!("  Details: {}", crate::ui::errors::log_path_display()),
+                        Catppuccin::dim(),
+                    ),
                 ]
             };
             let widget = Paragraph::new(content).block(
@@ -1223,5 +1231,38 @@ mod tests {
 
         assert!(cache.track_items.is_empty());
         assert!(cache.playlist_items.is_empty());
+    }
+
+    #[test]
+    fn unauthenticated_home_shows_setup_banner() {
+        use ratatui::backend::TestBackend;
+        let mut terminal = ratatui::Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let mut cache = LayoutCache::new();
+        let state = MainContentState::default();
+        terminal
+            .draw(|frame| {
+                render_main_view(
+                    frame,
+                    frame.area(),
+                    &state,
+                    0,
+                    0,
+                    false,
+                    Color::White,
+                    None,
+                    &mut cache,
+                    None,
+                );
+            })
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(text.contains("Not connected to Spotify"));
+        assert!(text.contains("joshify --setup"));
     }
 }
