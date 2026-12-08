@@ -77,7 +77,7 @@ fn test_player_state_with_track() {
         current_track_name: Some("Test Track".to_string()),
         current_artist_name: Some("Test Artist".to_string()),
         current_album_art_url: Some("https://example.com/art.jpg".to_string()),
-        current_album_art_data: Some(vec![0x89, 0x50, 0x4E, 0x47]), // PNG header
+        current_album_art_data: Some(std::sync::Arc::new(vec![0x89, 0x50, 0x4E, 0x47])), // PNG header
         current_track_uri: Some("spotify:track:abc123".to_string()),
         current_album_art_ascii: None,
         current_album_art_kitty: None,

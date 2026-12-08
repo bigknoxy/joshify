@@ -1700,6 +1700,9 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
 
     // Channel for album art data (128 capacity for bursty loads)
     let (tx_art, mut rx_art) = tokio::sync::mpsc::channel::<(String, Vec<u8>)>(128);
+    // Converted art (decode + resize happen on a blocking thread)
+    let (tx_prepared, mut rx_prepared) =
+        tokio::sync::mpsc::channel::<joshify::ui::image_renderer::PreparedArt>(4);
 
     // Channel for playback results from spawned command tasks
     let (tx_play, mut rx_play) = tokio::sync::mpsc::channel::<PlaybackFeedback>(32);
@@ -1930,6 +1933,7 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
         // Check for album art data results
         while let Ok((track_uri, art_data)) = rx_art.try_recv() {
             if app.player_state.current_track_uri.as_ref() == Some(&track_uri) {
+                let art_data = std::sync::Arc::new(art_data);
                 app.player_state.current_album_art_data = Some(art_data.clone());
                 if let Some(frame_area) = app.area {
                     let player_bar_height = 6u16;
@@ -1941,17 +1945,26 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                         album_art_width,
                         player_bar_height,
                     );
-                    app.player_state.current_album_art_kitty = if inline_images_supported {
-                        joshify::ui::image_renderer::prepare_kitty_image(&art_data, album_area)
-                    } else {
-                        None
-                    };
-                    app.player_state.current_album_art_ascii =
-                        Some(joshify::ui::image_renderer::render_album_art_as_lines(
-                            &art_data, album_area,
-                        ));
+                    joshify::ui::image_renderer::spawn_prepare_art(
+                        track_uri,
+                        art_data,
+                        album_area,
+                        inline_images_supported,
+                        tx_prepared.clone(),
+                    );
                     app.player_state.art_rendered_for_area = Some(album_area);
                 }
+            }
+        }
+
+        // Store finished art conversions (ignore results for a previous track)
+        while let Ok(prepared) = rx_prepared.try_recv() {
+            if joshify::ui::image_renderer::accept_prepared(
+                app.player_state.current_track_uri.as_deref(),
+                &prepared.uri,
+            ) {
+                app.player_state.current_album_art_kitty = prepared.kitty;
+                app.player_state.current_album_art_ascii = prepared.ascii;
             }
         }
 
@@ -1982,20 +1995,17 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                 app.last_resize_ms = None;
                 // Invalidate last Kitty render area so the old position gets cleared
                 // on the next frame render. This prevents ghost images on resize.
-                if let Some(ref art_data) = app.player_state.current_album_art_data {
-                    app.player_state.current_album_art_kitty = if inline_images_supported {
-                        joshify::ui::image_renderer::prepare_kitty_image(
-                            art_data,
-                            current_album_area,
-                        )
-                    } else {
-                        None
-                    };
-                    app.player_state.current_album_art_ascii =
-                        Some(joshify::ui::image_renderer::render_album_art_as_lines(
-                            art_data,
-                            current_album_area,
-                        ));
+                if let (Some(art_data), Some(track_uri)) = (
+                    app.player_state.current_album_art_data.clone(),
+                    app.player_state.current_track_uri.clone(),
+                ) {
+                    joshify::ui::image_renderer::spawn_prepare_art(
+                        track_uri,
+                        art_data,
+                        current_album_area,
+                        inline_images_supported,
+                        tx_prepared.clone(),
+                    );
                     app.player_state.art_rendered_for_area = Some(current_album_area);
                 }
             }
