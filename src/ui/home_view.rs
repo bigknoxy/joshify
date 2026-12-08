@@ -325,9 +325,9 @@ fn render_loading_state(frame: &mut ratatui::Frame, area: Rect) {
     frame.render_widget(content, area);
 }
 
-/// Render empty state for new users
-fn render_empty_state(frame: &mut ratatui::Frame, area: Rect, _content_width: usize) {
-    let content = vec![
+/// Lines shown on the Home screen for a new user.
+fn empty_state_lines() -> Vec<Line<'static>> {
+    vec![
         Line::from(""),
         Line::from(vec![Span::styled(
             format!("  {} Welcome to Joshify!", symbols::HOME),
@@ -345,16 +345,17 @@ fn render_empty_state(frame: &mut ratatui::Frame, area: Rect, _content_width: us
         ),
         Line::styled(
             format!(
-                "  {} Press 'l' to view your Liked Songs",
-                symbols::HEART_FILLED
+                "  {} Use the sidebar (Tab, or h/l and j/k) to open Liked Songs and Playlists",
+                symbols::MUSIC
             ),
             Catppuccin::success(),
         ),
-        Line::styled(
-            format!("  {} Press 'p' to browse your Playlists", symbols::MUSIC),
-            Catppuccin::secondary(),
-        ),
-    ];
+    ]
+}
+
+/// Render empty state for new users
+fn render_empty_state(frame: &mut ratatui::Frame, area: Rect, _content_width: usize) {
+    let content = empty_state_lines();
 
     let widget = Paragraph::new(content).block(
         Block::default()
@@ -388,5 +389,16 @@ mod tests {
         let text = "exactlytwentychars!!";
         let result = truncate(text, 20);
         assert_eq!(result, text);
+    }
+
+    #[test]
+    fn empty_state_does_not_mention_p_for_playlists() {
+        let text: String = empty_state_lines()
+            .iter()
+            .flat_map(|line| line.spans.iter().map(|span| span.content.as_ref()))
+            .collect::<Vec<&str>>()
+            .join("");
+        assert!(text.contains("sidebar"));
+        assert!(!text.contains("Press 'p'"));
     }
 }

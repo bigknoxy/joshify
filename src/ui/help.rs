@@ -79,16 +79,6 @@ impl HelpContent {
                             description: "Select / Play highlighted item",
                             mouse: Some("Double-click to play"),
                         },
-                        HelpItem {
-                            keys: "g, G",
-                            description: "Jump to top / bottom of list",
-                            mouse: None,
-                        },
-                        HelpItem {
-                            keys: "PgUp, PgDown",
-                            description: "Scroll page up/down",
-                            mouse: Some("Scroll wheel"),
-                        },
                     ],
                 },
                 HelpCategory {
@@ -140,11 +130,6 @@ impl HelpContent {
                             keys: "-, _",
                             description: "Volume down",
                             mouse: Some("Scroll down on volume"),
-                        },
-                        HelpItem {
-                            keys: "m",
-                            description: "Mute / Unmute",
-                            mouse: None,
                         },
                     ],
                 },
@@ -236,18 +221,8 @@ impl HelpContent {
                     icon: symbols::LIBRARY,
                     items: vec![
                         HelpItem {
-                            keys: "l",
-                            description: "Go to Liked Songs",
-                            mouse: Some("Click sidebar item"),
-                        },
-                        HelpItem {
-                            keys: "L",
-                            description: "Go to Playlists",
-                            mouse: Some("Click sidebar item"),
-                        },
-                        HelpItem {
-                            keys: "h",
-                            description: "Go to Home",
+                            keys: "h, l",
+                            description: "Move focus to sidebar / main content",
                             mouse: Some("Click sidebar item"),
                         },
                         HelpItem {
@@ -508,5 +483,20 @@ mod tests {
         // "hello world" (11 chars) truncated to 8: keep 7 chars + ellipsis
         assert_eq!(truncate("hello world", 8), "hello w…");
         assert_eq!(truncate("test", 3), "te…");
+    }
+
+    #[test]
+    fn help_rows_do_not_list_unbound_keys() {
+        let help = HelpContent::joshify_help();
+        let unbound = ["L", "g, G", "PgUp, PgDown", "m"];
+        for category in &help.categories {
+            for item in &category.items {
+                assert!(
+                    !unbound.contains(&item.keys),
+                    "unbound key listed in help: {}",
+                    item.keys
+                );
+            }
+        }
     }
 }
