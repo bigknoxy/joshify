@@ -2,66 +2,8 @@
 //!
 //! Tests for NavItem, ContentState, FocusTarget, and state transitions.
 
-// Re-implement core types for testing (mirroring src/state/app_state.rs)
-
-/// Navigation items for the sidebar
-// Variants mirror the production enum even when a given test doesn't construct them.
-#[allow(dead_code)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum NavItem {
-    Home,
-    Search,
-    Library,
-    Playlists,
-    LikedSongs,
-}
-
-impl NavItem {
-    fn all() -> &'static [NavItem] {
-        &[
-            NavItem::Home,
-            NavItem::Search,
-            NavItem::Library,
-            NavItem::Playlists,
-            NavItem::LikedSongs,
-        ]
-    }
-
-    fn label(&self) -> &'static str {
-        match self {
-            NavItem::Home => "Home",
-            NavItem::Search => "Search",
-            NavItem::Library => "Library",
-            NavItem::Playlists => "Playlists",
-            NavItem::LikedSongs => "Liked Songs",
-        }
-    }
-}
-
-/// Focus target for Tab navigation
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum FocusTarget {
-    #[default]
-    Sidebar,
-    MainContent,
-    PlayerBar,
-}
-
-/// Content state for main view
-// Variants mirror the production enum even when a given test doesn't construct them.
-#[allow(dead_code)]
-#[derive(Clone, PartialEq, Debug, Default)]
-enum ContentState {
-    #[default]
-    Home,
-    Loading(String),
-    LoadingInProgress(String),
-    LikedSongs(Vec<String>),
-    Playlists(Vec<String>),
-    PlaylistTracks(String, Vec<String>),
-    SearchResults(String, Vec<String>),
-    Error(String),
-}
+use joshify::state::app_state::{ContentState, FocusTarget, NavItem};
+use joshify::state::load_coordinator::LoadAction;
 
 /// Test application state
 struct TestAppState {
@@ -135,18 +77,16 @@ impl TestAppState {
 #[test]
 fn test_nav_item_all() {
     let items = NavItem::all();
-    assert_eq!(items.len(), 5);
+    assert_eq!(items.len(), 4);
     assert_eq!(items[0], NavItem::Home);
-    assert_eq!(items[1], NavItem::Search);
-    assert_eq!(items[2], NavItem::Library);
-    assert_eq!(items[3], NavItem::Playlists);
-    assert_eq!(items[4], NavItem::LikedSongs);
+    assert_eq!(items[1], NavItem::Library);
+    assert_eq!(items[2], NavItem::Playlists);
+    assert_eq!(items[3], NavItem::LikedSongs);
 }
 
 #[test]
 fn test_nav_item_label() {
     assert_eq!(NavItem::Home.label(), "Home");
-    assert_eq!(NavItem::Search.label(), "Search");
     assert_eq!(NavItem::Library.label(), "Library");
     assert_eq!(NavItem::Playlists.label(), "Playlists");
     assert_eq!(NavItem::LikedSongs.label(), "Liked Songs");
@@ -185,21 +125,21 @@ fn test_content_state_transitions() {
     let mut state = TestAppState::new();
 
     // Start at Home
-    assert_eq!(state.content_state, ContentState::Home);
+    assert!(matches!(state.content_state, ContentState::Home));
 
     // Transition to Loading
-    state.content_state = ContentState::Loading("Playlists".to_string());
+    state.content_state = ContentState::Loading(LoadAction::Playlists);
     assert!(matches!(state.content_state, ContentState::Loading(_)));
 
     // Transition to LoadingInProgress
-    state.content_state = ContentState::LoadingInProgress("Playlists".to_string());
+    state.content_state = ContentState::LoadingInProgress(LoadAction::Playlists);
     assert!(matches!(
         state.content_state,
         ContentState::LoadingInProgress(_)
     ));
 
     // Transition to Playlists
-    state.content_state = ContentState::Playlists(vec!["Playlist 1".to_string()]);
+    state.content_state = ContentState::Playlists(Vec::new());
     assert!(matches!(state.content_state, ContentState::Playlists(_)));
 
     // Transition to Error
@@ -208,7 +148,7 @@ fn test_content_state_transitions() {
 
     // Back to Home
     state.content_state = ContentState::Home;
-    assert_eq!(state.content_state, ContentState::Home);
+    assert!(matches!(state.content_state, ContentState::Home));
 }
 
 #[test]
@@ -281,8 +221,8 @@ fn test_nav_selection() {
     assert_eq!(state.selected_nav, NavItem::Home);
 
     // Select different nav items
-    state.select_nav(NavItem::Search);
-    assert_eq!(state.selected_nav, NavItem::Search);
+    state.select_nav(NavItem::Library);
+    assert_eq!(state.selected_nav, NavItem::Library);
 
     state.select_nav(NavItem::Playlists);
     assert_eq!(state.selected_nav, NavItem::Playlists);
@@ -456,4 +396,19 @@ fn test_liked_songs_results_discarded_on_navigation() {
         discarded,
         "Results should be discarded when user navigated away"
     );
+}
+
+#[test]
+fn nav_item_all_matches_sidebar() {
+    assert_eq!(
+        NavItem::all(),
+        &[
+            NavItem::Home,
+            NavItem::Library,
+            NavItem::Playlists,
+            NavItem::LikedSongs
+        ]
+    );
+    let labels: Vec<&str> = NavItem::all().iter().map(|n| n.label()).collect();
+    assert_eq!(labels, ["Home", "Library", "Playlists", "Liked Songs"]);
 }
