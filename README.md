@@ -283,6 +283,10 @@ Joshify probes the audio device at startup and tells you in the status bar when
 it has fallen back to remote-only, rather than claiming local playback and
 playing silence.
 
+The status bar is always visible on the top row with a `? help` hint at the
+right. Info messages disappear after 4 seconds and warnings after 6; errors stay
+until replaced.
+
 ## 🎮 Quick Start
 
 ### Interactive Mode

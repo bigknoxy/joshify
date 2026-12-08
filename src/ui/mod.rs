@@ -20,6 +20,7 @@ pub mod mouse_handler;
 pub mod overlays;
 pub mod player_bar;
 pub mod sidebar;
+pub mod status_bar;
 pub mod theme;
 
 pub use device_selector::render_device_selector;

@@ -9,6 +9,7 @@ use joshify::state::app_state::{
 };
 use joshify::state::player_state::PlayerState;
 use joshify::state::search_state::SearchState;
+use joshify::state::status::{StatusLevel, StatusMessage};
 use joshify::state::{ContentState, FocusTarget, LoadAction, NavItem};
 use joshify::CliArgs;
 use librespot::core::authentication::Credentials;
@@ -37,12 +38,19 @@ fn advance_local_playback(app: &mut App) {
                             &next_entry.artist,
                             &next_entry.uri,
                         );
-                        app.status_message =
-                            Some(format!("Playing next from queue: {}", next_entry.name));
+                        app.set_status(
+                            StatusLevel::Info,
+                            format!("Playing next from queue: {}", next_entry.name),
+                            now_ms(),
+                        );
                         tracing::info!("Auto-advanced to user queue item: {}", next_entry.name);
                     }
                     Err(e) => {
-                        app.status_message = Some(format!("Queue playback error: {}", e));
+                        app.set_status(
+                            StatusLevel::Error,
+                            format!("Queue playback error: {}", e),
+                            now_ms(),
+                        );
                         tracing::warn!("Queue playback failed: {}", e);
                     }
                 }
@@ -76,10 +84,14 @@ fn advance_local_playback(app: &mut App) {
                             .unwrap_or_else(|| ("Unknown".to_string(), "Unknown".to_string()));
                         app.player_state
                             .start_track(&track_name, &artist_name, &next_uri);
-                        app.status_message = Some(format!(
-                            "Playing next from playlist: {} - {}",
-                            track_name, artist_name
-                        ));
+                        app.set_status(
+                            StatusLevel::Info,
+                            format!(
+                                "Playing next from playlist: {} - {}",
+                                track_name, artist_name
+                            ),
+                            now_ms(),
+                        );
                         tracing::info!(
                             "Auto-advanced to context track: {} ({} remaining)",
                             next_uri,
@@ -87,7 +99,11 @@ fn advance_local_playback(app: &mut App) {
                         );
                     }
                     Err(e) => {
-                        app.status_message = Some(format!("Context playback error: {}", e));
+                        app.set_status(
+                            StatusLevel::Error,
+                            format!("Context playback error: {}", e),
+                            now_ms(),
+                        );
                         tracing::warn!("Failed to load next context track {}: {}", next_uri, e);
                     }
                 }
@@ -102,7 +118,7 @@ fn advance_local_playback(app: &mut App) {
     // PHASE 3: Nothing left to play
     else {
         tracing::info!("EndOfTrack: No more tracks to play (queue empty, context exhausted)");
-        app.status_message = Some("Playback ended".to_string());
+        app.set_status(StatusLevel::Info, "Playback ended".to_string(), now_ms());
         // Actually stop audio — the UI says playback ended, so silence must
         // agree (previously the current track kept playing underneath).
         if let Some(ref player) = app.local_player {
@@ -122,6 +138,26 @@ struct HighlightedItem {
 }
 
 impl App {
+    /// Show a status message; info and warn messages expire on their own.
+    fn set_status(&mut self, level: StatusLevel, text: impl Into<String>, now_ms: u64) {
+        self.status_message = Some(match level {
+            StatusLevel::Info => StatusMessage::info(text, now_ms),
+            StatusLevel::Warn => StatusMessage::warn(text, now_ms),
+            StatusLevel::Error => StatusMessage::error(text, now_ms),
+        });
+    }
+
+    /// Drop the status message once its expiry has passed.
+    fn expire_status(&mut self, now_ms: u64) {
+        if self
+            .status_message
+            .as_ref()
+            .is_some_and(|m| m.is_expired(now_ms))
+        {
+            self.status_message = None;
+        }
+    }
+
     /// Drop the queue entry at `index` and keep the overlay cursor in range.
     fn remove_queue_entry(&mut self, index: usize) {
         if index < self.queue_state.local_queue.len() {
@@ -355,7 +391,7 @@ mod start_track {
                 PlayOutcome::NotStarted
             }
         } else if let Some(client) = client {
-            app.status_message = Some(format!("Starting: {}", name));
+            app.set_status(StatusLevel::Info, format!("Starting: {}", name), now_ms());
             spawn_remote_play(
                 client,
                 (name, artist, uri),
@@ -365,7 +401,11 @@ mod start_track {
             );
             PlayOutcome::DispatchedRemotely
         } else {
-            app.status_message = Some("Not connected to Spotify".to_string());
+            app.set_status(
+                StatusLevel::Error,
+                "Not connected to Spotify".to_string(),
+                now_ms(),
+            );
             PlayOutcome::NotStarted
         }
     }
@@ -376,11 +416,15 @@ mod start_track {
     /// the status message says why either way, so the caller has nothing to add.
     fn play_locally(app: &mut App, name: &str, artist: &str, uri: &str) -> bool {
         let Some(player) = app.local_player.clone() else {
-            app.status_message = Some(if app.local_startup_pending {
-                "Local playback is still starting - try again in a moment".to_string()
-            } else {
-                "Local player not initialized".to_string()
-            });
+            app.set_status(
+                StatusLevel::Warn,
+                if app.local_startup_pending {
+                    "Local playback is still starting - try again in a moment".to_string()
+                } else {
+                    "Local player not initialized".to_string()
+                },
+                now_ms(),
+            );
             return false;
         };
         match player.load_uri(uri, true, 0) {
@@ -396,11 +440,19 @@ mod start_track {
                 // refreshes its baseline while playing, so after a pause the
                 // stale one would jump the new track's bar forward.
                 app.last_progress_tick_ms = now_ms();
-                app.status_message = Some(format!("Playing locally: {}", name));
+                app.set_status(
+                    StatusLevel::Info,
+                    format!("Playing locally: {}", name),
+                    now_ms(),
+                );
                 true
             }
             Err(e) => {
-                app.status_message = Some(format!("Local playback error: {}", e));
+                app.set_status(
+                    StatusLevel::Error,
+                    format!("Local playback error: {}", e),
+                    now_ms(),
+                );
                 false
             }
         }
@@ -528,7 +580,7 @@ mod start_track {
 
             assert!(!started);
             assert_eq!(
-                app.status_message.as_deref(),
+                app.status_message.as_ref().map(|m| m.text.as_str()),
                 Some("Local player not initialized")
             );
             assert!(!app.player_state.is_playing);
@@ -553,7 +605,11 @@ mod start_track {
                 &feedback(),
             );
             assert_eq!(outcome, PlayOutcome::NotStarted);
-            let msg = app.status_message.clone().unwrap_or_default();
+            let msg = app
+                .status_message
+                .clone()
+                .map(|m| m.text)
+                .unwrap_or_default();
             assert_eq!(msg, "Local player not initialized");
             assert!(!msg.contains("press 'd'"), "{msg}");
         }
@@ -573,7 +629,7 @@ mod start_track {
             );
             assert_eq!(outcome, PlayOutcome::NotStarted);
             assert_eq!(
-                app.status_message.as_deref(),
+                app.status_message.as_ref().map(|m| m.text.as_str()),
                 Some("Not connected to Spotify")
             );
             assert!(!app.player_state.is_playing);
@@ -592,7 +648,7 @@ struct App {
     local_history: Vec<String>,
     highlighted_item: Option<HighlightedItem>,
     current_context: Option<PlaybackContext>,
-    status_message: Option<String>,
+    status_message: Option<StatusMessage>,
     last_poll_ms: u64,
     poll_interval_ms: u64,
     last_progress_tick_ms: u64,
@@ -867,15 +923,15 @@ impl App {
                 if self
                     .status_message
                     .as_ref()
-                    .is_some_and(|m| m.starts_with("Playback error"))
+                    .is_some_and(|m| m.text.starts_with("Playback error"))
                 {
                     self.status_message = None;
                 }
             }
             Err(e) => {
                 let err_msg = format!("Playback error: {}", e);
-                if self.status_message.as_ref() != Some(&err_msg) {
-                    self.status_message = Some(err_msg);
+                if self.status_message.as_ref().map(|m| m.text.as_str()) != Some(err_msg.as_str()) {
+                    self.set_status(StatusLevel::Error, err_msg, now_ms());
                 }
             }
         }
@@ -1224,7 +1280,7 @@ async fn bring_up_local_playback(
 fn remote_only(app: &mut App, reason: String) {
     tracing::warn!("Local playback unavailable: {}", reason);
     app.playback_mode = PlaybackMode::Remote;
-    app.status_message = Some(local_failed_message(&reason));
+    app.set_status(StatusLevel::Error, local_failed_message(&reason), now_ms());
 }
 
 /// Install what the background bring-up produced, or explain why it did not.
@@ -1249,7 +1305,11 @@ fn apply_local_startup(app: &mut App, outcome: LocalStartupOutcome) {
                 );
             } else {
                 app.playback_mode = PlaybackMode::Local;
-                app.status_message = Some(local_ready_message(&playback.output));
+                app.set_status(
+                    StatusLevel::Info,
+                    local_ready_message(&playback.output),
+                    now_ms(),
+                );
             }
             tracing::info!("Local playback initialized via {:?}", playback.output);
         }
@@ -1338,11 +1398,18 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
             &mut app.content_state,
             &mut app.player_state,
         );
-        app.status_message = Some("Mock mode - demo data - Press ? for help".to_string());
+        app.set_status(
+            StatusLevel::Info,
+            "Mock mode - demo data - Press ? for help".to_string(),
+            now_ms(),
+        );
     } else if has_tokens {
         app.is_authenticated = true;
-        app.status_message =
-            Some("Connected to Spotify (non-interactive) - Press ? for help".to_string());
+        app.set_status(
+            StatusLevel::Info,
+            "Connected to Spotify (non-interactive) - Press ? for help".to_string(),
+            now_ms(),
+        );
         // Cache-only: a first-run browser prompt would break unattended use,
         // but reusing an already-cached token (e.g. from a prior interactive
         // run) does not, and local playback needs this token either way.
@@ -1358,15 +1425,23 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
             Ok(true) => {
                 // Already authenticated with valid credentials
                 app.is_authenticated = true;
-                app.status_message = Some("Connected to Spotify - Press ? for help".to_string());
+                app.set_status(
+                    StatusLevel::Info,
+                    "Connected to Spotify - Press ? for help".to_string(),
+                    now_ms(),
+                );
             }
             Ok(false) => {
                 // Fresh authentication completed
                 app.is_authenticated = true;
-                app.status_message = Some("Connected to Spotify - Press ? for help".to_string());
+                app.set_status(
+                    StatusLevel::Info,
+                    "Connected to Spotify - Press ? for help".to_string(),
+                    now_ms(),
+                );
             }
             Err(e) => {
-                app.status_message = Some(format!("OAuth error: {}", e));
+                app.set_status(StatusLevel::Error, format!("OAuth error: {}", e), now_ms());
                 // Continue anyway - may have cached credentials
             }
         }
@@ -1438,12 +1513,20 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
         match joshify::api::SpotifyClient::new(&config).await {
             Ok(client) => {
                 app.is_authenticated = true;
-                app.status_message = Some("Connected to Spotify - Press ? for help".to_string());
+                app.set_status(
+                    StatusLevel::Info,
+                    "Connected to Spotify - Press ? for help".to_string(),
+                    now_ms(),
+                );
                 Some(Arc::new(Mutex::new(client)))
             }
             Err(e) => {
                 tracing::error!("auth error: {e:#}");
-                app.status_message = Some(joshify::ui::errors::auth_error_hint(&e));
+                app.set_status(
+                    StatusLevel::Error,
+                    joshify::ui::errors::auth_error_hint(&e),
+                    now_ms(),
+                );
                 None
             }
         }
@@ -1511,12 +1594,12 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
             // commands would route into a dead path. Registering as a Spotify
             // Connect device would also advertise a device that plays silence.
             app.playback_mode = PlaybackMode::Remote;
-            app.status_message = Some(no_audio_message(&audio_probe));
+            app.set_status(StatusLevel::Error, no_audio_message(&audio_probe), now_ms());
         }
         Some(ref output) => {
             app.playback_mode = PlaybackMode::Local;
             app.local_startup_pending = true;
-            app.status_message = Some(local_starting_message(output));
+            app.set_status(StatusLevel::Info, local_starting_message(output), now_ms());
             let (tx, rx) = tokio::sync::oneshot::channel();
             let output = output.clone();
             let access_token = access_token.clone();
@@ -1551,6 +1634,7 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
             .duration_since(std::time::UNIX_EPOCH)
             .expect("system time before epoch")
             .as_millis() as u64;
+        app.expire_status(now);
 
         // Local playback bring-up finished (or gave up) on its background task.
         if let Some(rx) = local_startup.as_mut() {
@@ -1592,16 +1676,22 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
             let added = radio_entries_from(&tracks, &already);
             if added.is_empty() {
                 app.queue_state.radio_mode = false;
-                app.status_message = Some(
+                app.set_status(
+                    StatusLevel::Warn,
                     "Radio needs listening history to build a station from - none found"
                         .to_string(),
+                    now_ms(),
                 );
             } else {
                 let count = added.len();
                 for entry in added {
                     app.queue_state.add(entry);
                 }
-                app.status_message = Some(format!("Radio Mode: ON - {} tracks queued", count));
+                app.set_status(
+                    StatusLevel::Info,
+                    format!("Radio Mode: ON - {} tracks queued", count),
+                    now_ms(),
+                );
             }
         }
 
@@ -1611,7 +1701,7 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
             match feedback {
                 PlaybackFeedback::Started { name, artist, uri } => {
                     app.player_state.start_track(&name, &artist, &uri);
-                    app.status_message = Some(format!("Playing: {}", name));
+                    app.set_status(StatusLevel::Info, format!("Playing: {}", name), now_ms());
                     // A queue entry played remotely is consumed only now that
                     // Spotify has confirmed it started.
                     if app.queue_entry_awaiting_remote_start.take().as_deref() == Some(uri.as_str())
@@ -1630,19 +1720,26 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                     app.queue_entry_awaiting_remote_start = None;
                     app.player_state.is_playing = false;
                     tracing::warn!("{}", msg);
-                    app.status_message = Some(msg);
+                    app.set_status(StatusLevel::Error, msg, now_ms());
                 }
                 PlaybackFeedback::Transferred { device_name, error } => match error {
                     None => {
-                        app.status_message = Some(format!("Playing on {}", device_name));
+                        app.set_status(
+                            StatusLevel::Info,
+                            format!("Playing on {}", device_name),
+                            now_ms(),
+                        );
                     }
                     Some(e) => {
                         // Put the user back where they were: the transfer did
                         // not happen, so remote mode is a lie.
                         app.playback_mode = PlaybackMode::Local;
                         app.selected_device_id = None;
-                        app.status_message =
-                            Some(format!("Could not switch to {}: {}", device_name, e));
+                        app.set_status(
+                            StatusLevel::Error,
+                            format!("Could not switch to {}: {}", device_name, e),
+                            now_ms(),
+                        );
                     }
                 },
                 PlaybackFeedback::CommandFailed { message, revert } => {
@@ -1652,7 +1749,7 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                         Revert::Repeat(previous) => app.player_state.repeat_mode = previous,
                         Revert::Volume(previous) => app.player_state.volume = previous,
                     }
-                    app.status_message = Some(message);
+                    app.set_status(StatusLevel::Error, message, now_ms());
                 }
             }
         }
@@ -1817,12 +1914,20 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
         // The audio sink itself can fail (pacat lost its PulseAudio server).
         // librespot only logs that and pauses; without this the music would
         // stop with no explanation on screen.
+        let mut sink_messages = Vec::new();
         if let Some(ref sink_errors) = app.sink_error_rx {
             while let Ok(message) = sink_errors.try_recv() {
-                tracing::warn!("Audio sink error: {}", message);
-                app.player_state.is_playing = false;
-                app.status_message = Some(format!("Local audio stopped: {message}"));
+                sink_messages.push(message);
             }
+        }
+        for message in sink_messages {
+            tracing::warn!("Audio sink error: {}", message);
+            app.player_state.is_playing = false;
+            app.set_status(
+                StatusLevel::Info,
+                format!("Local audio stopped: {message}"),
+                now_ms(),
+            );
         }
 
         if let Some(ref mut event_rx) = app.player_event_rx {
@@ -1989,15 +2094,13 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                                 .current_track_name
                                 .clone()
                                 .unwrap_or_else(|| "track".to_string());
-                            app.status_message =
-                                Some(format!("Couldn't play '{}' — unavailable", name));
+                            app.set_status(StatusLevel::Error, format!("Couldn't play '{}' — unavailable", name), now_ms());
                             tracing::warn!("Track unavailable: {}", uri);
                         }
                     }
                     PlayerEvent::SessionDisconnected { user_name, .. } => {
                         app.player_state.is_playing = false;
-                        app.status_message =
-                            Some("Spotify session disconnected — restart to reconnect".to_string());
+                        app.set_status(StatusLevel::Info, "Spotify session disconnected — restart to reconnect".to_string(), now_ms());
                         tracing::error!("librespot session disconnected for user {}", user_name);
                     }
                     PlayerEvent::SessionConnected { .. } => {
@@ -2134,16 +2237,13 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                 }
 
                 // Status bar at top (if present)
-                let top_area = if let Some(ref msg) = app.status_message {
-                    let [top, rest] =
-                        Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
-                    let status = Paragraph::new(msg.as_str())
-                        .style(Style::default().fg(Color::Black).bg(Color::Blue));
-                    frame.render_widget(status, top);
-                    rest
-                } else {
-                    area
-                };
+                let [status_area, top_area] =
+                    Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
+                joshify::ui::status_bar::render_status_bar(
+                    frame,
+                    status_area,
+                    app.status_message.as_ref(),
+                );
 
                 // Sidebar: fixed width for logo + nav
                 let sidebar_width = 20u16;
@@ -2927,10 +3027,14 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                                             added_by_user: true,
                                             is_recommendation: false,
                                         });
-                                    app.status_message = Some(format!(
-                                        "Queued: {} - {} (#{})",
-                                        track.name, track.artist, queue_pos
-                                    ));
+                                    app.set_status(
+                                        StatusLevel::Info,
+                                        format!(
+                                            "Queued: {} - {} (#{})",
+                                            track.name, track.artist, queue_pos
+                                        ),
+                                        now_ms(),
+                                    );
                                 }
                             }
                             crossterm::event::KeyCode::Char(c) => {
@@ -3014,11 +3118,15 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                                 let removed = app.queue_state.local_queue.len();
                                 app.queue_state.clear_pending();
                                 app.queue_selected_index = 0;
-                                app.status_message = Some(if removed == 0 {
-                                    "Queue was already empty".to_string()
-                                } else {
-                                    format!("Cleared {} queued track(s)", removed)
-                                });
+                                app.set_status(
+                                    StatusLevel::Info,
+                                    if removed == 0 {
+                                        "Queue was already empty".to_string()
+                                    } else {
+                                        format!("Cleared {} queued track(s)", removed)
+                                    },
+                                    now_ms(),
+                                );
                                 continue;
                             }
                             crossterm::event::KeyCode::Char('D') => {
@@ -3033,10 +3141,17 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                                     app.queue_selected_index = app
                                         .queue_selected_index
                                         .min(app.queue_state.local_queue.len().saturating_sub(1));
-                                    app.status_message =
-                                        Some(format!("Removed from queue: {}", removed.name));
+                                    app.set_status(
+                                        StatusLevel::Info,
+                                        format!("Removed from queue: {}", removed.name),
+                                        now_ms(),
+                                    );
                                 } else {
-                                    app.status_message = Some("Queue is empty".to_string());
+                                    app.set_status(
+                                        StatusLevel::Info,
+                                        "Queue is empty".to_string(),
+                                        now_ms(),
+                                    );
                                 }
                                 continue;
                             }
@@ -3103,8 +3218,7 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                                                 }
                                                 app.playback_mode = PlaybackMode::Local;
                                                 app.selected_device_id = None;
-                                                app.status_message =
-                                                    Some("Switched to local playback".to_string());
+                                                app.set_status(StatusLevel::Info, "Switched to local playback".to_string(), now_ms());
                                             }
                                             joshify::state::app_state::DeviceEntry::Remote(
                                                 device,
@@ -3142,10 +3256,10 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                                                         // instead of re-guessing.
                                                         app.selected_device_id =
                                                             Some(device_id.clone());
-                                                        app.status_message = Some(format!(
+                                                        app.set_status(StatusLevel::Info, format!(
                                                             "Switching to {}...",
                                                             device_name
-                                                        ));
+                                                        ), now_ms());
                                                     }
                                                 }
                                             }
@@ -3193,9 +3307,11 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                         // order by advance(). Claiming "Shuffle: ON" here lit an
                         // indicator that changed nothing about what played next.
                         if app.playback_mode == PlaybackMode::Local {
-                            app.status_message = Some(
+                            app.set_status(
+                                StatusLevel::Warn,
                                 "Shuffle applies to remote devices - press 'd' to pick one"
                                     .to_string(),
+                                now_ms(),
                             );
                             continue;
                         }
@@ -3210,11 +3326,15 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                                 Revert::Shuffle(previous),
                                 tx_play.clone(),
                             );
-                            app.status_message = Some(if new_shuffle {
-                                "Shuffle: ON".to_string()
-                            } else {
-                                "Shuffle: OFF".to_string()
-                            });
+                            app.set_status(
+                                StatusLevel::Info,
+                                if new_shuffle {
+                                    "Shuffle: ON".to_string()
+                                } else {
+                                    "Shuffle: OFF".to_string()
+                                },
+                                now_ms(),
+                            );
                             continue;
                         }
                     }
@@ -3223,9 +3343,11 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                     if key.code == crossterm::event::KeyCode::Char('r') {
                         // Same as shuffle: local playback ignores repeat entirely.
                         if app.playback_mode == PlaybackMode::Local {
-                            app.status_message = Some(
+                            app.set_status(
+                                StatusLevel::Warn,
                                 "Repeat applies to remote devices - press 'd' to pick one"
                                     .to_string(),
+                                now_ms(),
                             );
                             continue;
                         }
@@ -3256,7 +3378,11 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                                 joshify::state::player_state::RepeatMode::Context => "ALL",
                                 joshify::state::player_state::RepeatMode::Track => "ONE",
                             };
-                            app.status_message = Some(format!("Repeat: {}", label));
+                            app.set_status(
+                                StatusLevel::Info,
+                                format!("Repeat: {}", label),
+                                now_ms(),
+                            );
                             continue;
                         }
                     }
@@ -3283,18 +3409,28 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                                         }
                                     }
                                 });
-                                app.status_message =
-                                    Some("Radio Mode: ON - building station...".to_string());
+                                app.set_status(
+                                    StatusLevel::Info,
+                                    "Radio Mode: ON - building station...".to_string(),
+                                    now_ms(),
+                                );
                             } else {
                                 app.queue_state.radio_mode = false;
-                                app.status_message =
-                                    Some("Radio needs a Spotify connection".to_string());
+                                app.set_status(
+                                    StatusLevel::Warn,
+                                    "Radio needs a Spotify connection".to_string(),
+                                    now_ms(),
+                                );
                             }
                         } else {
                             // Drop what radio added; keep what the user queued.
                             app.queue_state.local_queue.retain(|e| !e.is_recommendation);
                             app.queue_state.sync_from_playback_queue();
-                            app.status_message = Some("Radio Mode: OFF".to_string());
+                            app.set_status(
+                                StatusLevel::Info,
+                                "Radio Mode: OFF".to_string(),
+                                now_ms(),
+                            );
                         }
                         continue;
                     }
@@ -3963,14 +4099,18 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                                                     app.player_state.progress_ms = 0;
                                                     app.player_state
                                                         .clear_stale_art_if_track_changed(None);
-                                                    app.status_message =
-                                                        Some("Playing previous".to_string());
+                                                    app.set_status(
+                                                        StatusLevel::Info,
+                                                        "Playing previous".to_string(),
+                                                        now_ms(),
+                                                    );
                                                 }
                                                 Err(e) => {
-                                                    app.status_message = Some(format!(
-                                                        "Previous track failed: {}",
-                                                        e
-                                                    ));
+                                                    app.set_status(
+                                                        StatusLevel::Error,
+                                                        format!("Previous track failed: {}", e),
+                                                        now_ms(),
+                                                    );
                                                 }
                                             }
                                         }
@@ -4105,10 +4245,14 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                                 };
                                 let queue_pos = app.queue_state.total_count() + 1;
                                 app.queue_state.add(entry);
-                                app.status_message = Some(format!(
-                                    "Added to queue (#{}) {} - {}",
-                                    queue_pos, highlighted.name, highlighted.artist
-                                ));
+                                app.set_status(
+                                    StatusLevel::Info,
+                                    format!(
+                                        "Added to queue (#{}) {} - {}",
+                                        queue_pos, highlighted.name, highlighted.artist
+                                    ),
+                                    now_ms(),
+                                );
                             } else if let Some(ref track_uri) = app.player_state.current_track_uri {
                                 // Fallback: add currently playing track
                                 let name = app
@@ -4130,10 +4274,17 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                                 };
                                 let queue_pos = app.queue_state.total_count() + 1;
                                 app.queue_state.add(entry);
-                                app.status_message =
-                                    Some(format!("Added current track to queue (#{queue_pos})"));
+                                app.set_status(
+                                    StatusLevel::Info,
+                                    format!("Added current track to queue (#{queue_pos})"),
+                                    now_ms(),
+                                );
                             } else {
-                                app.status_message = Some("No track to add".to_string());
+                                app.set_status(
+                                    StatusLevel::Info,
+                                    "No track to add".to_string(),
+                                    now_ms(),
+                                );
                             }
                         }
 
@@ -4143,11 +4294,17 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                         // (issue #46).
                         crossterm::event::KeyCode::Char('c') => {
                             let result = suspend_tui(&mut terminal, joshify::setup::run_setup);
-                            app.status_message = Some(match result {
-                                Ok(Ok(_)) => "Config updated - restart app to apply".to_string(),
-                                Ok(Err(_)) => "Setup cancelled".to_string(),
-                                Err(e) => format!("Could not open setup: {e}"),
-                            });
+                            app.set_status(
+                                StatusLevel::Info,
+                                match result {
+                                    Ok(Ok(_)) => {
+                                        "Config updated - restart app to apply".to_string()
+                                    }
+                                    Ok(Err(_)) => "Setup cancelled".to_string(),
+                                    Err(e) => format!("Could not open setup: {e}"),
+                                },
+                                now_ms(),
+                            );
                         }
 
                         // Search - '/' key starts search overlay
@@ -4556,9 +4713,11 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                         }
                         joshify::ui::MouseAction::ToggleShuffle => {
                             if app.playback_mode == PlaybackMode::Local {
-                                app.status_message = Some(
+                                app.set_status(
+                                    StatusLevel::Warn,
                                     "Shuffle applies to remote devices - press 'd' to pick one"
                                         .to_string(),
+                                    now_ms(),
                                 );
                             } else if let Some(ref client) = client {
                                 let previous = app.player_state.shuffle;
@@ -4574,9 +4733,11 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                         }
                         joshify::ui::MouseAction::CycleRepeat => {
                             if app.playback_mode == PlaybackMode::Local {
-                                app.status_message = Some(
+                                app.set_status(
+                                    StatusLevel::Warn,
                                     "Repeat applies to remote devices - press 'd' to pick one"
                                         .to_string(),
+                                    now_ms(),
                                 );
                             } else if let Some(ref client) = client {
                                 let previous = app.player_state.repeat_mode;
@@ -5513,7 +5674,10 @@ mod local_startup_tests {
         assert_eq!(app.playback_mode, PlaybackMode::Remote);
         assert!(!app.local_startup_pending);
         assert!(app.local_player.is_none());
-        let msg = app.status_message.expect("the failure must be announced");
+        let msg = app
+            .status_message
+            .expect("the failure must be announced")
+            .text;
         assert!(msg.contains("boom"), "{msg}");
         assert!(msg.contains("press 'd'"), "{msg}");
     }
@@ -5536,7 +5700,7 @@ mod local_startup_tests {
         );
 
         assert_eq!(outcome, PlayOutcome::NotStarted);
-        let msg = app.status_message.expect("must say what is going on");
+        let msg = app.status_message.expect("must say what is going on").text;
         assert!(msg.contains("still starting"), "{msg}");
         assert!(!msg.contains("device"), "{msg}");
     }
@@ -5575,7 +5739,10 @@ mod local_startup_tests {
             app.sink_error_rx.is_some(),
             "pacat errors must reach the UI"
         );
-        let msg = app.status_message.expect("readiness must be announced");
+        let msg = app
+            .status_message
+            .expect("readiness must be announced")
+            .text;
         assert!(msg.contains("Local playback active"), "{msg}");
         assert!(msg.contains("PulseAudio"), "{msg}");
     }
@@ -5588,13 +5755,16 @@ mod local_startup_tests {
         app.local_startup_pending = true;
         app.playback_mode = PlaybackMode::Remote;
         app.selected_device_id = Some("kitchen".into());
-        app.status_message = Some("Playing on Kitchen".into());
+        app.set_status(StatusLevel::Info, "Playing on Kitchen", now_ms());
         let playback = offline_local_playback(AudioOutput::Default).await;
 
         apply_local_startup(&mut app, Ok(playback));
 
         assert_eq!(app.playback_mode, PlaybackMode::Remote);
         assert!(app.local_player.is_some(), "kept for when they come back");
-        assert_eq!(app.status_message.as_deref(), Some("Playing on Kitchen"));
+        assert_eq!(
+            app.status_message.as_ref().map(|m| m.text.as_str()),
+            Some("Playing on Kitchen")
+        );
     }
 }
