@@ -1007,14 +1007,15 @@ async fn main() -> Result<()> {
     }
 
     // Initialize tracing to file (before terminal init to avoid polluting TUI)
-    let log_dir = std::env::var("HOME")
-        .map(|h| format!("{}/.cache/joshify", h))
-        .unwrap_or_else(|_| "/tmp/joshify".to_string());
-    let _ = std::fs::create_dir_all(&log_dir);
-    let log_file = std::fs::File::create(format!("{}/joshify.log", log_dir))?;
+    let log_dir = std::env::var_os("HOME")
+        .map(|h| std::path::PathBuf::from(h).join(".cache/joshify"))
+        .unwrap_or_else(|| std::env::temp_dir().join("joshify"));
+    let log_file = joshify::logging::open_log_file(&log_dir)?;
     tracing_subscriber::fmt()
         .with_writer(log_file)
-        .with_max_level(tracing::Level::DEBUG)
+        .with_env_filter(tracing_subscriber::EnvFilter::new(
+            joshify::logging::default_filter(std::env::var("RUST_LOG").ok().as_deref()),
+        ))
         .init();
     // librespot logs through the `log` facade, not `tracing`; without this
     // bridge its internal errors (e.g. why a track failed to load) never
