@@ -10,6 +10,7 @@
 //! - `mouse` - Mouse event handling utilities
 
 pub mod device_selector;
+pub mod errors;
 pub mod help;
 pub mod home_view;
 pub mod image_renderer;
