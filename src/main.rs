@@ -2847,13 +2847,12 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
             match crossterm::event::read()? {
                 crossterm::event::Event::Key(key) => {
                     // GLOBAL QUIT: Check FIRST so it works from ANY context
-                    // Standard TUI convention: q or Ctrl+C to quit (like lazygit, btop, etc.)
-                    if key.code == crossterm::event::KeyCode::Char('q')
-                        || key.code == crossterm::event::KeyCode::Char('c')
-                            && key
-                                .modifiers
-                                .contains(crossterm::event::KeyModifiers::CONTROL)
-                    {
+                    // Ctrl+C always quits; plain q quits only when no text input is active
+                    if joshify::input::is_quit_key(
+                        key.code,
+                        key.modifiers,
+                        app.search_state.is_active,
+                    ) {
                         break;
                     }
 

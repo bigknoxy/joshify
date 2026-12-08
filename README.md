@@ -279,7 +279,7 @@ JOSHIFY_MOCK=1 cargo run
 - `Backspace` - Go back
 - `/` - Search
 - `?` - Show help
-- `q` - Quit
+- `q` - Quit (disabled while typing in search; `Ctrl+C` always quits)
 
 **Playback:**
 - `Space` - Play/Pause
