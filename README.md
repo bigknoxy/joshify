@@ -191,6 +191,11 @@ renews it silently and only opens the browser when the refresh fails.
 Unknown options and value flags without a value are rejected with exit code 2
 (for example `joshify --setpu`). Both `--client-id abc` and `--client-id=abc` work.
 
+Passing `--client-secret`, `--access-token` or `--refresh-token` on the command line
+prints a warning to stderr, because argv is visible to other users via `ps`. Prefer
+the matching `SPOTIFY_*` environment variable. `joshify --help` lists quick start,
+options, advanced/CI flags and file locations.
+
 To skip the browser entirely, provide credentials you already have. **All of
 these are required together** — setting only some of them still opens a browser
 and waits:
