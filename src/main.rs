@@ -139,7 +139,12 @@ struct HighlightedItem {
 
 impl App {
     /// Show a status message; info and warn messages expire on their own.
+    fn mark_dirty(&mut self) {
+        self.needs_redraw = true;
+    }
+
     fn set_status(&mut self, level: StatusLevel, text: impl Into<String>, now_ms: u64) {
+        self.mark_dirty();
         self.status_message = Some(match level {
             StatusLevel::Info => StatusMessage::info(text, now_ms),
             StatusLevel::Warn => StatusMessage::warn(text, now_ms),
@@ -155,6 +160,7 @@ impl App {
             .is_some_and(|m| m.is_expired(now_ms))
         {
             self.status_message = None;
+            self.mark_dirty();
         }
     }
 
@@ -728,6 +734,8 @@ struct App {
     poll_interval_ms: u64,
     last_progress_tick_ms: u64,
     last_frame_time_ms: u64,
+    /// Set whenever visible state may have changed; cleared after a draw.
+    needs_redraw: bool,
     last_art_fetch_ms: u64,
     event_batch: Vec<librespot::playback::player::PlayerEvent>,
     focus: FocusTarget,
@@ -792,6 +800,7 @@ impl App {
             poll_interval_ms: 2000,
             last_progress_tick_ms: 0,
             last_frame_time_ms: 0,
+            needs_redraw: true,
             last_art_fetch_ms: 0,
             event_batch: Vec::with_capacity(32),
             focus: FocusTarget::Sidebar,
@@ -1731,6 +1740,7 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                 )),
             };
             if let Some(outcome) = outcome {
+                app.mark_dirty();
                 local_startup = None;
                 apply_local_startup(&mut app, outcome);
             }
@@ -1741,6 +1751,7 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
             if now - app.last_poll_ms >= app.poll_interval_ms {
                 if app.playback_mode == PlaybackMode::Remote {
                     app.poll_playback(client, &tx_art).await;
+                    app.mark_dirty();
                 }
                 app.last_poll_ms = now;
             }
@@ -1748,6 +1759,7 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
 
         // Fill the radio station from the seed tracks that just arrived.
         while let Ok(tracks) = rx_radio.try_recv() {
+            app.mark_dirty();
             if !app.queue_state.radio_mode {
                 continue; // toggled back off while the fetch was in flight
             }
@@ -1783,6 +1795,7 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
         // Apply playback results so the UI reflects what Spotify actually did
         // rather than an optimistic guess made at keypress time.
         while let Ok(feedback) = rx_play.try_recv() {
+            app.mark_dirty();
             match feedback {
                 PlaybackFeedback::Started { name, artist, uri } => {
                     app.player_state.start_track(&name, &artist, &uri);
@@ -1841,6 +1854,7 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
 
         // Check for async data loading results
         while let Ok(state) = rx.try_recv() {
+            app.mark_dirty();
             match state {
                 ContentState::SearchResultsLive(results) => {
                     tracing::debug!(
@@ -1935,6 +1949,7 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
 
         // Check for album art data results
         while let Ok((track_uri, art_data)) = rx_art.try_recv() {
+            app.mark_dirty();
             if app.player_state.current_track_uri.as_ref() == Some(&track_uri) {
                 app.player_state.current_album_art_data = Some(art_data.clone());
                 if let Some(frame_area) = app.area {
@@ -2015,11 +2030,13 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
             );
         }
 
+        let mut dirty_from_player_events = false;
         if let Some(ref mut event_rx) = app.player_event_rx {
             let batch_limit = 32;
             app.event_batch.clear();
             while app.event_batch.len() < batch_limit {
                 if let Ok(event) = event_rx.try_recv() {
+                    dirty_from_player_events = true;
                     app.event_batch.push(event);
                 } else {
                     break;
@@ -2289,11 +2306,24 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
         }
 
         // Frame rate limiting (max 30fps = 33ms between frames)
-        let frame_interval_ms = 33u64;
-        let should_draw = now.saturating_sub(app.last_frame_time_ms) >= frame_interval_ms;
+        if dirty_from_player_events {
+            app.mark_dirty();
+        }
+        let loading = matches!(
+            app.content_state,
+            ContentState::Loading(_) | ContentState::LoadingInProgress(_)
+        );
+        let should_draw = joshify::state::app_state::should_draw(
+            app.needs_redraw,
+            app.player_state.is_playing,
+            loading,
+            now,
+            app.last_frame_time_ms,
+        );
 
         if should_draw {
             app.last_frame_time_ms = now;
+            app.needs_redraw = false;
 
             // Advance scrolling title animation
             if let Some(ref title) = app.player_state.current_track_name {
@@ -3041,6 +3071,7 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
 
         // Handle input (150ms poll interval for better performance)
         if crossterm::event::poll(std::time::Duration::from_millis(150))? {
+            app.mark_dirty();
             match crossterm::event::read()? {
                 crossterm::event::Event::Key(key) => {
                     // GLOBAL QUIT: Check FIRST so it works from ANY context
