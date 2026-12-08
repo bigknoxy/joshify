@@ -47,13 +47,14 @@ fn load_cached_refresh_token_at(path: &Path) -> Option<String> {
 
 fn save_refresh_token_at(path: &Path, refresh_token: &str) -> Result<()> {
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).context("Failed to create config directory")?;
+        crate::auth::create_private_dir(dir).context("Failed to create config directory")?;
     }
     let content = serde_json::to_string_pretty(&CachedToken {
         refresh_token: refresh_token.to_string(),
     })
     .context("Failed to serialize local playback OAuth cache")?;
-    std::fs::write(path, content).context("Failed to write local playback OAuth cache")?;
+    crate::auth::write_private(path, content.as_bytes())
+        .context("Failed to write local playback OAuth cache")?;
     Ok(())
 }
 
@@ -165,6 +166,38 @@ mod tests {
         assert_eq!(
             load_cached_refresh_token_at(&path),
             Some("a-refresh-token".to_string())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refresh_token_cache_is_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("nested").join("librespot_oauth.json");
+        save_refresh_token_at(&path, "a-refresh-token").expect("save");
+        let file_mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        let dir_mode = std::fs::metadata(path.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(file_mode, 0o600);
+        assert_eq!(dir_mode, 0o700);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn existing_world_readable_cache_is_tightened() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("librespot_oauth.json");
+        std::fs::write(&path, "{}").expect("write");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        save_refresh_token_at(&path, "t").expect("save");
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
         );
     }
 
