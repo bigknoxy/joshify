@@ -185,6 +185,9 @@ Under WSL that works from a Windows browser, because WSL2 shares localhost.
 The listener gives up after 5 minutes with a hint to re-run `joshify --setup`, and
 clicking Deny in the browser ends the wait immediately with a clear message.
 
+When authorization succeeds, setup prints where the tokens were saved (the system
+keyring, or `credentials.json` in the config directory) and `Start joshify with: joshify`.
+
 If a saved session has expired but includes a refresh token, `joshify --setup`
 renews it silently and only opens the browser when the refresh fails.
 

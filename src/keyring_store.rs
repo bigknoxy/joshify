@@ -211,6 +211,7 @@ pub fn save_credentials_secure(creds: &SecureCredentials) -> Result<()> {
         refresh_token: creds.refresh_token.clone(),
         expires_at: creds.expires_at,
     })
+    .map(|_| ())
 }
 
 #[cfg(test)]
