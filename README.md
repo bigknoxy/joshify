@@ -306,6 +306,7 @@ JOSHIFY_MOCK=1 cargo run
 - `Enter` - Play selected track
 - `Backspace` - Go back
 - `/` - Search
+- `Esc` - Close overlays / cancel search
 - `?` - Show help
 - `q` - Quit (disabled while typing in search; `Ctrl+C` always quits)
 
@@ -315,6 +316,18 @@ JOSHIFY_MOCK=1 cargo run
 - `←` / `→` - Seek ±10 seconds
 - `+` / `-` - Volume up/down
 - `s` / `r` - Toggle shuffle/repeat
+- `R` - Toggle radio mode (seeds the queue with your top tracks)
+
+**Queue and devices:**
+- `Q` - Toggle queue view
+- `a` - Add to queue
+- `c` - Clear queue (in the queue view, `D` removes the selected track)
+- `d` - Open device selector (`↑`/`↓` select, `Enter` switch, `Esc` close)
+
+**Search input:**
+- `Enter` - Run search
+- `Esc` - Cancel search
+- `Ctrl+U` - Clear the input
 
 ### CLI Mode
 
@@ -324,6 +337,8 @@ joshify play
 joshify pause
 joshify next
 joshify previous
+joshify volume 50
+joshify seek-forward 10
 
 # Get status
 joshify status
@@ -333,6 +348,9 @@ joshify current
 joshify search "never gonna give you up"
 joshify queue-add <track-uri>
 ```
+
+Run `joshify help` for every command. `--format text|json|minimal` selects the
+output format and `--limit N` caps search results.
 
 ## 🧪 Testing
 

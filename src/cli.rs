@@ -387,7 +387,7 @@ EXAMPLES:
     joshify seek 60000
 
 ENVIRONMENT:
-    JOSHIFY_LOG             Log level: trace, debug, info, warn, error
+    RUST_LOG                Log filter, e.g. joshify=debug (default: joshify=info)
     SPOTIFY_CLIENT_ID       Spotify Client ID
     SPOTIFY_CLIENT_SECRET   Spotify Client Secret
 "#;
