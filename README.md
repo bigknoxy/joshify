@@ -396,7 +396,7 @@ Contributions welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 git clone https://github.com/bigknoxy/joshify.git
 cd joshify
 
-# Install dependencies
+# Install dependencies (the Rust toolchain is pinned to 1.95.0 by rust-toolchain.toml)
 cargo build
 
 # Run tests

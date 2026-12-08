@@ -15,6 +15,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   lint-actionlint:
     name: actionlint
@@ -124,6 +128,7 @@ jobs:
   test-rust:
     name: Rust test
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Skip if no Cargo
@@ -133,7 +138,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
         if: steps.rust-check.outputs.has_rust == 'true'
         with:
-          toolchain: stable
+          toolchain: 1.95.0
           components: rustfmt, clippy
       - name: Install audio/image system deps (alsa, dbus, chafa, glib, ssl)
         # Some audio/desktop/image crates need system libs:
@@ -147,9 +152,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
-            libasound2-dev libdbus-1-dev libchafa-dev libglib2.0-dev pkg-config libssl-dev 2>/dev/null || \
-            apt-get install -y --no-install-recommends \
-            libasound2-dev libdbus-1-dev libchafa-dev libglib2.0-dev pkg-config libssl-dev || true
+            libasound2-dev libdbus-1-dev libchafa-dev libglib2.0-dev pkg-config libssl-dev
       - name: cargo fmt
         if: steps.rust-check.outputs.has_rust == 'true'
         run: cargo fmt --all -- --check
@@ -158,12 +161,32 @@ jobs:
         # --all-targets includes tests/examples; we deliberately skip
         # --all-features because optional image backends (e.g. ratatui-image's
         # chafa) require system libs not always present in CI.
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --all-targets --locked -- -D warnings
       - name: cargo test
         if: steps.rust-check.outputs.has_rust == 'true'
         # Skip --all-features to avoid pulling optional native deps
         # (libchafa-dev, etc.) the runner may not have.
-        run: cargo test
+        run: cargo test --locked
+
+  clippy-stable:
+    # Non-blocking: surfaces lints from newer toolchains before the pin moves.
+    name: Clippy (stable, advisory)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
+        with:
+          toolchain: stable
+          components: clippy
+      - name: Install system deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev libdbus-1-dev libchafa-dev libglib2.0-dev pkg-config libssl-dev
+      - name: cargo clippy (no -D warnings)
+        run: cargo clippy --all-targets
 
   test-node:
     name: Node test
