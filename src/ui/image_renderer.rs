@@ -95,6 +95,16 @@ pub fn write_image_to_stdout(
     }
 }
 
+/// Resize filter for album art. Triangle is far cheaper than the previous filter and
+/// visually indistinguishable at thumbnail sizes.
+pub const ART_FILTER: image::imageops::FilterType = image::imageops::FilterType::Triangle;
+
+/// True once `debounce_ms` has passed since the last resize event, so a drag
+/// resize re-processes the art once instead of on every event.
+pub fn should_reprocess(last_resize_ms: Option<u64>, now_ms: u64, debounce_ms: u64) -> bool {
+    matches!(last_resize_ms, Some(t) if now_ms.saturating_sub(t) >= debounce_ms)
+}
+
 /// Pre-process raw image data into a Kitty escape sequence.
 /// Call this ONCE when the image arrives, not every frame.
 pub fn prepare_kitty_image(image_data: &[u8], area: Rect) -> Option<Vec<u8>> {
@@ -106,11 +116,7 @@ pub fn prepare_kitty_image(image_data: &[u8], area: Rect) -> Option<Vec<u8>> {
     let target_height = (area.height as u32 * cell_height).clamp(1, 200);
 
     let img = image::load_from_memory(image_data).ok()?;
-    let resized = img.resize(
-        target_width,
-        target_height,
-        image::imageops::FilterType::Lanczos3,
-    );
+    let resized = img.resize(target_width, target_height, ART_FILTER);
     let mut buffer = Vec::new();
     resized
         .write_to(
@@ -289,7 +295,7 @@ fn render_ascii(image_data: &[u8], area: Rect) -> Vec<Line<'static>> {
     // Two pixels per cell vertically. Covers are square, and terminal cells are
     // roughly twice as tall as they are wide, so sampling this way keeps the
     // aspect ratio instead of squashing the image.
-    let resized = img.resize_exact(cols, rows * 2, image::imageops::FilterType::Triangle);
+    let resized = img.resize_exact(cols, rows * 2, ART_FILTER);
     let rgba = resized.to_rgba8();
 
     let mut lines = Vec::with_capacity(rows as usize);
@@ -604,5 +610,22 @@ mod tests {
         let area = Rect::new(0, 0, 10, 5);
         let result = write_image_to_stdout(b"any data", area, Protocol::Sixel);
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn should_reprocess_waits_for_debounce() {
+        assert!(!should_reprocess(None, 1000, 150));
+        assert!(!should_reprocess(Some(100), 200, 150));
+        assert!(should_reprocess(Some(100), 250, 150));
+    }
+
+    #[test]
+    fn prepare_kitty_image_still_produces_escape_sequence() {
+        let mut png = Vec::new();
+        image::DynamicImage::new_rgb8(4, 4)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let out = prepare_kitty_image(&png, Rect::new(0, 0, 4, 2)).expect("encodes");
+        assert!(out.windows(3).any(|w| w == b"\x1b_G"));
     }
 }

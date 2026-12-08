@@ -721,6 +721,9 @@ struct App {
     last_progress_tick_ms: u64,
     last_frame_time_ms: u64,
     last_art_fetch_ms: u64,
+    /// Area the pending art re-process is waiting on, and when it last changed.
+    resize_pending_area: Option<Rect>,
+    last_resize_ms: Option<u64>,
     event_batch: Vec<librespot::playback::player::PlayerEvent>,
     focus: FocusTarget,
     show_queue: bool,
@@ -783,6 +786,8 @@ impl App {
             last_progress_tick_ms: 0,
             last_frame_time_ms: 0,
             last_art_fetch_ms: 0,
+            resize_pending_area: None,
+            last_resize_ms: None,
             event_batch: Vec::with_capacity(32),
             focus: FocusTarget::Sidebar,
             show_queue: false,
@@ -1962,7 +1967,19 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                 album_art_width,
                 player_bar_height,
             );
-            if app.player_state.art_rendered_for_area != Some(current_album_area) {
+            if app.player_state.art_rendered_for_area == Some(current_album_area) {
+                app.resize_pending_area = None;
+                app.last_resize_ms = None;
+            } else if app.resize_pending_area != Some(current_album_area) {
+                // Area changed again: restart the debounce window.
+                app.resize_pending_area = Some(current_album_area);
+                app.last_resize_ms = Some(now);
+            }
+            if app.resize_pending_area == Some(current_album_area)
+                && joshify::ui::image_renderer::should_reprocess(app.last_resize_ms, now, 150)
+            {
+                app.resize_pending_area = None;
+                app.last_resize_ms = None;
                 // Invalidate last Kitty render area so the old position gets cleared
                 // on the next frame render. This prevents ghost images on resize.
                 if let Some(ref art_data) = app.player_state.current_album_art_data {
