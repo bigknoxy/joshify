@@ -22,6 +22,17 @@ pub const PLAYLIST_ITEMS_PAGE: u32 = SPOTIFY_PLAYLIST_ITEMS_MAX_LIMIT;
 /// Page size used when walking an album.
 pub const ALBUM_TRACKS_PAGE: u32 = SPOTIFY_ALBUM_TRACKS_MAX_LIMIT;
 
+/// True when the token is missing or expires within a minute of `now`.
+pub fn token_needs_refresh(
+    expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    match expires_at {
+        None => true,
+        Some(expiration) => now + chrono::Duration::seconds(60) >= expiration,
+    }
+}
+
 impl SpotifyClient {
     /// Get user's liked tracks (first page)
     pub async fn current_user_saved_tracks(
@@ -151,8 +162,18 @@ impl SpotifyClient {
 
         tracing::info!("Searching Spotify for: '{}'", query);
 
-        if let Err(e) = self.oauth.auto_reauth().await {
-            tracing::warn!("Token refresh failed before search: {:?}", e);
+        let expires_at = self
+            .oauth
+            .token
+            .lock()
+            .await
+            .expect("token mutex poisoned")
+            .as_ref()
+            .and_then(|t| t.expires_at);
+        if token_needs_refresh(expires_at, chrono::Utc::now()) {
+            if let Err(e) = self.oauth.auto_reauth().await {
+                tracing::warn!("Token refresh failed before search: {:?}", e);
+            }
         }
 
         let limit = track_limit.min(10);
@@ -414,6 +435,16 @@ impl SpotifyClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn token_needs_refresh_cases() {
+        let now = chrono::Utc::now();
+        let in_secs = |n| Some(now + chrono::Duration::seconds(n));
+        assert!(token_needs_refresh(None, now));
+        assert!(token_needs_refresh(in_secs(30), now));
+        assert!(token_needs_refresh(in_secs(60), now));
+        assert!(!token_needs_refresh(in_secs(3600), now));
+    }
 
     /// Spotify rejects the whole request when `limit` exceeds the endpoint's
     /// documented maximum; it does not clamp. 0.8.3 paged playlists at 100 and

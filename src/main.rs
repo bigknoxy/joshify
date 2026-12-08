@@ -158,6 +158,14 @@ impl App {
         }
     }
 
+    /// Track `handle` as the live search, aborting the one it supersedes so
+    /// stale requests stop queueing behind the client lock.
+    fn replace_search_task(&mut self, handle: tokio::task::JoinHandle<()>) {
+        if let Some(old) = self.search_task.replace(handle) {
+            old.abort();
+        }
+    }
+
     /// Drop the queue entry at `index` and keep the overlay cursor in range.
     fn remove_queue_entry(&mut self, index: usize) {
         if index < self.queue_state.local_queue.len() {
@@ -667,6 +675,8 @@ struct App {
     selected_index: usize,
     scroll_offset: usize,
     search_state: SearchState,
+    /// In-flight search request; aborted when a newer query supersedes it.
+    search_task: Option<tokio::task::JoinHandle<()>>,
     album_art_cache: joshify::album_art::AlbumArtCache,
     last_fetched_art_uri: Option<String>,
     playback_mode: PlaybackMode,
@@ -727,6 +737,7 @@ impl App {
             selected_index: 0,
             scroll_offset: 0,
             search_state: SearchState::new(),
+            search_task: None,
             album_art_cache: joshify::album_art::AlbumArtCache::new(),
             last_fetched_art_uri: None,
             playback_mode: PlaybackMode::Local,
@@ -2147,7 +2158,7 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                     app.search_state.mark_search_started(now);
                     let c = client.clone();
                     let tx_clone = tx.clone();
-                    tokio::spawn(async move {
+                    let handle = tokio::spawn(async move {
                         let guard = c.lock().await;
                         match guard.search(&query, 15).await {
                             Ok(tracks) => {
@@ -2193,6 +2204,7 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                             }
                         }
                     });
+                    app.replace_search_task(handle);
                 }
             } else if !app.search_state.query.is_empty() {
                 // Without a client there is nothing to search. Rendering "No
@@ -2674,7 +2686,7 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                         let c = client.clone();
                         let tx_clone = tx.clone();
                         let query_clone = query.clone();
-                        tokio::spawn(async move {
+                        let handle = tokio::spawn(async move {
                             let guard = c.lock().await;
                             match guard.search(&query_clone, 15).await {
                                 Ok(tracks) => {
@@ -2712,6 +2724,7 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                                 }
                             }
                         });
+                        app.replace_search_task(handle);
                         app.content_state =
                             ContentState::LoadingInProgress(LoadAction::Search { query });
                     }
@@ -5750,6 +5763,24 @@ mod local_startup_tests {
 
     /// A device chosen with 'd' while the local player was still starting is
     /// the user's decision; readiness must not flip them back.
+    #[tokio::test(start_paused = true)]
+    async fn starting_new_search_aborts_previous() {
+        let mut app = App::new();
+        let first = tokio::spawn(async {
+            tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+        });
+        let probe = first.abort_handle();
+        app.replace_search_task(first);
+        let second = tokio::spawn(async {
+            tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+        });
+        app.replace_search_task(second);
+        tokio::task::yield_now().await;
+
+        assert!(probe.is_finished(), "superseded search must be aborted");
+        assert!(!app.search_task.as_ref().unwrap().is_finished());
+    }
+
     #[tokio::test]
     async fn a_user_who_went_remote_while_starting_stays_remote() {
         let mut app = App::new();
