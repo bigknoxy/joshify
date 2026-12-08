@@ -32,49 +32,109 @@ impl SecureCredentials {
     }
 }
 
-/// Get credentials from OS keyring
-pub fn get_credentials_keyring() -> Result<Option<SecureCredentials>> {
-    let keyring = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
-        .context("Failed to create keyring entry")?;
+/// A single-secret string store, so credential code can be tested without
+/// touching the OS keyring.
+pub trait CredentialStore {
+    /// Read the stored value, or `None` when nothing is stored.
+    fn get(&self) -> Result<Option<String>>;
+    /// Replace the stored value.
+    fn set(&self, value: &str) -> Result<()>;
+    /// Remove the stored value; succeeds when nothing is stored.
+    fn delete(&self) -> Result<()>;
+}
 
-    match keyring.get_password() {
-        Ok(password) => {
-            let creds: SecureCredentials = serde_json::from_str(&password)
-                .context("Failed to parse credentials from keyring")?;
-            Ok(Some(creds))
-        }
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(e) => {
-            tracing::warn!("Keyring error: {}", e);
-            Ok(None)
+/// The real OS keyring.
+pub struct KeyringStore;
+
+impl KeyringStore {
+    fn entry() -> Result<keyring::Entry> {
+        keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).context("Failed to create keyring entry")
+    }
+}
+
+impl CredentialStore for KeyringStore {
+    fn get(&self) -> Result<Option<String>> {
+        match Self::entry()?.get_password() {
+            Ok(password) => Ok(Some(password)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => {
+                tracing::warn!("Keyring error: {}", e);
+                Ok(None)
+            }
         }
     }
+
+    fn set(&self, value: &str) -> Result<()> {
+        Self::entry()?
+            .set_password(value)
+            .context("Failed to save credentials to keyring")
+    }
+
+    fn delete(&self) -> Result<()> {
+        match Self::entry()?.delete_password() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(e).context("Failed to delete credentials from keyring"),
+        }
+    }
+}
+
+/// In-memory store for tests.
+#[derive(Default)]
+pub struct MemoryStore(std::sync::Mutex<Option<String>>);
+
+impl MemoryStore {
+    fn slot(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl CredentialStore for MemoryStore {
+    fn get(&self) -> Result<Option<String>> {
+        Ok(self.slot().clone())
+    }
+
+    fn set(&self, value: &str) -> Result<()> {
+        *self.slot() = Some(value.to_string());
+        Ok(())
+    }
+
+    fn delete(&self) -> Result<()> {
+        *self.slot() = None;
+        Ok(())
+    }
+}
+
+/// Load and parse credentials from any store.
+pub fn get_credentials_from(store: &dyn CredentialStore) -> Result<Option<SecureCredentials>> {
+    match store.get()? {
+        Some(json) => {
+            let creds =
+                serde_json::from_str(&json).context("Failed to parse credentials from keyring")?;
+            Ok(Some(creds))
+        }
+        None => Ok(None),
+    }
+}
+
+/// Serialize and save credentials to any store.
+pub fn set_credentials_to(store: &dyn CredentialStore, creds: &SecureCredentials) -> Result<()> {
+    let json = serde_json::to_string(creds).context("Failed to serialize credentials")?;
+    store.set(&json)
+}
+
+/// Get credentials from OS keyring
+pub fn get_credentials_keyring() -> Result<Option<SecureCredentials>> {
+    get_credentials_from(&KeyringStore)
 }
 
 /// Save credentials to OS keyring
 pub fn set_credentials_keyring(creds: &SecureCredentials) -> Result<()> {
-    let keyring = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
-        .context("Failed to create keyring entry")?;
-
-    let json = serde_json::to_string(creds).context("Failed to serialize credentials")?;
-
-    keyring
-        .set_password(&json)
-        .context("Failed to save credentials to keyring")?;
-
-    Ok(())
+    set_credentials_to(&KeyringStore, creds)
 }
 
 /// Delete credentials from OS keyring
 pub fn delete_credentials_keyring() -> Result<()> {
-    let keyring = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
-        .context("Failed to create keyring entry")?;
-
-    match keyring.delete_password() {
-        Ok(()) => Ok(()),
-        Err(keyring::Error::NoEntry) => Ok(()),
-        Err(e) => Err(e).context("Failed to delete credentials from keyring"),
-    }
+    KeyringStore.delete()
 }
 
 /// Check if keyring is available
@@ -120,4 +180,41 @@ pub fn save_credentials_secure(creds: &SecureCredentials) -> Result<()> {
         refresh_token: creds.refresh_token.clone(),
         expires_at: creds.expires_at,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> SecureCredentials {
+        SecureCredentials {
+            access_token: "a".to_string(),
+            refresh_token: Some("r".to_string()),
+            expires_at: 5,
+        }
+    }
+
+    #[test]
+    fn memory_store_roundtrip() {
+        let store = MemoryStore::default();
+        set_credentials_to(&store, &sample()).unwrap();
+        let got = get_credentials_from(&store).unwrap().unwrap();
+        assert_eq!(got.access_token, "a");
+        assert_eq!(got.refresh_token.as_deref(), Some("r"));
+        assert_eq!(got.expires_at, 5);
+    }
+
+    #[test]
+    fn memory_store_empty_returns_none() {
+        let store = MemoryStore::default();
+        assert!(get_credentials_from(&store).unwrap().is_none());
+    }
+
+    #[test]
+    fn memory_store_delete_clears() {
+        let store = MemoryStore::default();
+        set_credentials_to(&store, &sample()).unwrap();
+        store.delete().unwrap();
+        assert!(get_credentials_from(&store).unwrap().is_none());
+    }
 }
