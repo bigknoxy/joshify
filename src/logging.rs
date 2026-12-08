@@ -12,7 +12,7 @@ const LOG_DIR: &str = ".cache/joshify/logs";
 /// Default log file name
 const LOG_FILE: &str = "joshify.log";
 /// Maximum log file size in bytes (10MB)
-const MAX_LOG_SIZE: u64 = 10 * 1024 * 1024;
+pub const MAX_LOG_SIZE: u64 = 10 * 1024 * 1024;
 /// Maximum number of log files to keep
 const MAX_LOG_FILES: usize = 5;
 
@@ -141,6 +141,19 @@ pub fn cleanup_old_logs() -> Result<()> {
     rotate_logs(&log_dir)?;
 
     Ok(())
+}
+
+/// Rotate the log in `dir` when it is larger than `max_bytes`.
+///
+/// Call before opening the log file so a long-lived install cannot grow it
+/// without bound. A missing file is not an error.
+pub fn rotate_if_needed(dir: &Path, max_bytes: u64) -> Result<()> {
+    match std::fs::metadata(dir.join(LOG_FILE)) {
+        Ok(meta) if meta.len() > max_bytes => rotate_logs(dir),
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Rotate log files
@@ -285,6 +298,38 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::TempDir;
+
+    #[test]
+    fn rotate_if_needed_rotates_big_file() {
+        let dir = TempDir::new().unwrap();
+        let log = dir.path().join(LOG_FILE);
+        fs::write(&log, b"12345678901").unwrap();
+
+        rotate_if_needed(dir.path(), 10).unwrap();
+
+        let current_len = fs::metadata(&log).map(|m| m.len()).unwrap_or(0);
+        assert_eq!(current_len, 0);
+        let rotated = dir.path().join(format!("{LOG_FILE}.1"));
+        assert_eq!(fs::read(&rotated).unwrap(), b"12345678901");
+    }
+
+    #[test]
+    fn rotate_if_needed_leaves_small_file() {
+        let dir = TempDir::new().unwrap();
+        let log = dir.path().join(LOG_FILE);
+        fs::write(&log, b"12345").unwrap();
+
+        rotate_if_needed(dir.path(), 10).unwrap();
+
+        assert_eq!(fs::read(&log).unwrap(), b"12345");
+        assert!(!dir.path().join(format!("{LOG_FILE}.1")).exists());
+    }
+
+    #[test]
+    fn rotate_if_needed_ignores_missing_file() {
+        let dir = TempDir::new().unwrap();
+        rotate_if_needed(dir.path(), 10).unwrap();
+    }
 
     #[test]
     fn test_log_config_default() {

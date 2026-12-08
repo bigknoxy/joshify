@@ -396,6 +396,9 @@ session's log is still there after a crash. The default level is `INFO` for
 joshify and `WARN` for dependencies. Set `RUST_LOG` to change it, for example
 `RUST_LOG=joshify=debug joshify`.
 
+Log lines are written on a background thread, and at startup a log larger than
+10 MB is rotated (up to 5 older files are kept).
+
 ## 📚 Documentation
 
 - [VHS Usage Guide](docs/VHS_USAGE.md) - Visual testing documentation

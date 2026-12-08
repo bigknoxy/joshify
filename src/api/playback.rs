@@ -46,6 +46,14 @@ pub fn select_play_device<'a>(
         .or_else(|| devices.iter().find(controllable))
 }
 
+/// True when `err` means the targeted device is unknown or not active.
+pub fn is_no_device_error(err: &anyhow::Error) -> bool {
+    let message = format!("{err:#}").to_lowercase();
+    message.contains("404")
+        || message.contains("no_active_device")
+        || message.contains("device not found")
+}
+
 impl SpotifyClient {
     /// Get current playback state
     pub async fn current_playback(&self) -> Result<Option<CurrentPlaybackContext>> {
@@ -345,7 +353,7 @@ impl SpotifyClient {
 
 #[cfg(test)]
 mod select_play_device_tests {
-    use super::select_play_device;
+    use super::{is_no_device_error, select_play_device};
     use rspotify::model::{Device, DeviceType};
 
     fn device(id: Option<&str>, name: &str, is_active: bool, is_restricted: bool) -> Device {
@@ -446,5 +454,13 @@ mod select_play_device_tests {
         ];
         assert!(select_play_device(&devices, None).is_none());
         assert!(select_play_device(&devices, Some("cast")).is_none());
+    }
+
+    #[test]
+    fn no_device_error_detection() {
+        use anyhow::anyhow;
+        assert!(is_no_device_error(&anyhow!("HTTP 404 Device not found")));
+        assert!(is_no_device_error(&anyhow!("NO_ACTIVE_DEVICE")));
+        assert!(!is_no_device_error(&anyhow!("429 rate limited")));
     }
 }
