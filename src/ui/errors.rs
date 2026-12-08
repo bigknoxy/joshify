@@ -2,7 +2,7 @@
 
 /// Display form of the log file path shown in the unauthenticated banner.
 pub fn log_path_display() -> &'static str {
-    "~/.cache/joshify/logs/joshify.log"
+    "~/.cache/joshify/joshify.log"
 }
 
 /// Turn an authentication error into a short, actionable message.
@@ -35,6 +35,15 @@ mod tests {
         assert_eq!(
             auth_error_hint(&err),
             "Spotify rejected the client id/secret. Run: joshify --setup"
+        );
+    }
+
+    #[test]
+    fn log_path_display_matches_where_the_log_is_written() {
+        // main.rs writes <HOME>/.cache/joshify/<LOG_FILE>.
+        assert_eq!(
+            log_path_display(),
+            format!("~/.cache/joshify/{}", crate::logging::LOG_FILE)
         );
     }
 

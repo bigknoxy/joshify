@@ -10,7 +10,7 @@ use tracing::{info, Level};
 /// Default log directory name
 const LOG_DIR: &str = ".cache/joshify/logs";
 /// Default log file name
-const LOG_FILE: &str = "joshify.log";
+pub const LOG_FILE: &str = "joshify.log";
 /// Maximum log file size in bytes (10MB)
 pub const MAX_LOG_SIZE: u64 = 10 * 1024 * 1024;
 /// Maximum number of log files to keep
