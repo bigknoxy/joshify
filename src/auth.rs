@@ -6,9 +6,12 @@
 //! 3. Exchange code for tokens
 //! 4. Cache tokens in ~/.config/spotify-tui/credentials.json
 
+use crate::keyring_store::{
+    get_credentials_from, set_credentials_to, CredentialStore, KeyringStore, SecureCredentials,
+};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// OAuth credentials from Spotify Developer Dashboard
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,13 +101,22 @@ pub fn get_config_dir() -> Result<PathBuf> {
 
 /// Load cached credentials from disk, keyring, or environment
 pub fn load_credentials() -> Result<Option<Credentials>> {
-    // First check environment variables (highest priority)
+    // Environment variables have the highest priority
     if let Some(creds) = Credentials::from_env() {
         return Ok(Some(creds));
     }
+    load_credentials_from(&KeyringStore, &get_config_dir()?)
+}
 
-    // Try OS keyring first (more secure)
-    if let Ok(Some(creds)) = crate::keyring_store::get_credentials_keyring() {
+/// Load credentials from `store`, then from `config_dir/credentials.json`.
+///
+/// Does not read environment variables; that stays in [`load_credentials`].
+pub fn load_credentials_from(
+    store: &dyn CredentialStore,
+    config_dir: &Path,
+) -> Result<Option<Credentials>> {
+    // Try the secret store first (more secure)
+    if let Ok(Some(creds)) = get_credentials_from(store) {
         return Ok(Some(Credentials {
             access_token: creds.access_token,
             refresh_token: creds.refresh_token,
@@ -113,7 +125,6 @@ pub fn load_credentials() -> Result<Option<Credentials>> {
     }
 
     // Then check disk cache
-    let config_dir = get_config_dir()?;
     let creds_path = config_dir.join("credentials.json");
 
     if !creds_path.exists() {
@@ -126,29 +137,57 @@ pub fn load_credentials() -> Result<Option<Credentials>> {
     Ok(Some(creds))
 }
 
+/// A store that is never available; forces the file fallback.
+struct NoStore;
+
+impl CredentialStore for NoStore {
+    fn get(&self) -> Result<Option<String>> {
+        Ok(None)
+    }
+
+    fn set(&self, _value: &str) -> Result<()> {
+        anyhow::bail!("OS keyring unavailable")
+    }
+
+    fn delete(&self) -> Result<()> {
+        Ok(())
+    }
+}
+
 /// Save credentials to disk or OS keyring
 pub fn save_credentials(creds: &Credentials) -> Result<()> {
-    // Try OS keyring first (more secure)
+    let config_dir = get_config_dir()?;
     if crate::keyring_store::is_keyring_available() {
-        let secure_creds = crate::keyring_store::SecureCredentials {
-            access_token: creds.access_token.clone(),
-            refresh_token: creds.refresh_token.clone(),
-            expires_at: creds.expires_at,
-        };
-        match crate::keyring_store::set_credentials_keyring(&secure_creds) {
-            Ok(()) => {
-                println!("Credentials saved to OS keyring");
-                return Ok(());
-            }
-            Err(e) => {
-                eprintln!("Keyring save failed: {}, falling back to file", e);
-            }
+        save_credentials_to(&KeyringStore, &config_dir, creds)
+    } else {
+        save_credentials_to(&NoStore, &config_dir, creds)
+    }
+}
+
+/// Save credentials to `store`, falling back to `config_dir/credentials.json`
+/// when the store rejects the write.
+pub fn save_credentials_to(
+    store: &dyn CredentialStore,
+    config_dir: &Path,
+    creds: &Credentials,
+) -> Result<()> {
+    let secure_creds = SecureCredentials {
+        access_token: creds.access_token.clone(),
+        refresh_token: creds.refresh_token.clone(),
+        expires_at: creds.expires_at,
+    };
+    match set_credentials_to(store, &secure_creds) {
+        Ok(()) => {
+            println!("Credentials saved to OS keyring");
+            return Ok(());
+        }
+        Err(e) => {
+            eprintln!("Keyring save failed: {}, falling back to file", e);
         }
     }
 
     // Fall back to disk cache
-    let config_dir = get_config_dir()?;
-    std::fs::create_dir_all(&config_dir).context("Failed to create config directory")?;
+    std::fs::create_dir_all(config_dir).context("Failed to create config directory")?;
 
     let creds_path = config_dir.join("credentials.json");
     let content = serde_json::to_string_pretty(creds).context("Failed to serialize credentials")?;
@@ -159,8 +198,12 @@ pub fn save_credentials(creds: &Credentials) -> Result<()> {
 
 /// Load OAuth config from disk or environment
 pub fn load_oauth_config() -> Result<OAuthConfig> {
-    let config_dir = get_config_dir()?;
-    let config_path = config_dir.join("config.json");
+    load_oauth_config_from(&get_config_dir()?)
+}
+
+/// Load OAuth config from `dir/config.json`, or from the environment when absent.
+pub fn load_oauth_config_from(dir: &Path) -> Result<OAuthConfig> {
+    let config_path = dir.join("config.json");
 
     if config_path.exists() {
         let content = std::fs::read_to_string(&config_path)?;
@@ -174,10 +217,14 @@ pub fn load_oauth_config() -> Result<OAuthConfig> {
 
 /// Save OAuth config to disk
 pub fn save_oauth_config(config: &OAuthConfig) -> Result<()> {
-    let config_dir = get_config_dir()?;
-    std::fs::create_dir_all(&config_dir)?;
+    save_oauth_config_to(&get_config_dir()?, config)
+}
 
-    let config_path = config_dir.join("config.json");
+/// Save OAuth config to `dir/config.json`.
+pub fn save_oauth_config_to(dir: &Path, config: &OAuthConfig) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+
+    let config_path = dir.join("config.json");
     let content = serde_json::to_string_pretty(config)?;
     std::fs::write(config_path, content)?;
 
@@ -400,4 +447,79 @@ pub async fn run_oauth_callback_server(config: &OAuthConfig) -> Result<String> {
     handle.abort();
 
     Ok(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keyring_store::MemoryStore;
+
+    /// A store whose writes always fail.
+    struct FailingStore;
+
+    impl CredentialStore for FailingStore {
+        fn get(&self) -> Result<Option<String>> {
+            Ok(None)
+        }
+
+        fn set(&self, _value: &str) -> Result<()> {
+            anyhow::bail!("store rejected write")
+        }
+
+        fn delete(&self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    fn sample() -> Credentials {
+        Credentials {
+            access_token: "access".to_string(),
+            refresh_token: Some("refresh".to_string()),
+            expires_at: 42,
+        }
+    }
+
+    #[test]
+    fn save_then_load_via_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MemoryStore::default();
+        save_credentials_to(&store, dir.path(), &sample()).unwrap();
+        let loaded = load_credentials_from(&store, dir.path()).unwrap().unwrap();
+        assert_eq!(loaded.access_token, "access");
+        assert!(!dir.path().join("credentials.json").exists());
+    }
+
+    #[test]
+    fn save_falls_back_to_file_when_store_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        save_credentials_to(&FailingStore, dir.path(), &sample()).unwrap();
+        assert!(dir.path().join("credentials.json").exists());
+        let loaded = load_credentials_from(&FailingStore, dir.path())
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded.access_token, "access");
+        assert_eq!(loaded.refresh_token.as_deref(), Some("refresh"));
+    }
+
+    #[test]
+    fn load_returns_none_when_nothing_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MemoryStore::default();
+        assert!(load_credentials_from(&store, dir.path()).unwrap().is_none());
+    }
+
+    #[test]
+    fn oauth_config_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = OAuthConfig {
+            client_id: "id".to_string(),
+            client_secret: "secret".to_string(),
+            redirect_uri: "http://127.0.0.1:1/cb".to_string(),
+        };
+        save_oauth_config_to(dir.path(), &config).unwrap();
+        let loaded = load_oauth_config_from(dir.path()).unwrap();
+        assert_eq!(loaded.client_id, "id");
+        assert_eq!(loaded.client_secret, "secret");
+        assert_eq!(loaded.redirect_uri, config.redirect_uri);
+    }
 }
