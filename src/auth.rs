@@ -422,6 +422,36 @@ pub fn parse_redirect(redirect_uri: &str) -> Result<(u16, String)> {
     Ok((port, url.path().to_string()))
 }
 
+/// How long to wait for the user to finish authorizing in the browser
+const CALLBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Page served to the browser after a successful authorization
+fn success_page() -> &'static str {
+    "<html><body><h1>Joshify is authorized</h1><p>You can close this window and return to the terminal.</p></body></html>"
+}
+
+/// Page served to the browser when the user denied access
+fn denied_page() -> &'static str {
+    "<html><body><h1>Authorization was denied</h1><p>Authorization was denied. You can close this window and run joshify --setup again.</p></body></html>"
+}
+
+/// Wait for the callback server to report a code, a denial, or the timeout
+async fn wait_for_code(
+    rx: &mut tokio::sync::mpsc::Receiver<std::result::Result<String, String>>,
+    timeout: std::time::Duration,
+) -> Result<String> {
+    match tokio::time::timeout(timeout, rx.recv()).await {
+        Err(_) => Err(anyhow::anyhow!(
+            "Timed out waiting for Spotify authorization. Re-run `joshify --setup`."
+        )),
+        Ok(None) => Err(anyhow::anyhow!(
+            "Authorization channel closed before a code arrived"
+        )),
+        Ok(Some(Err(e))) => Err(anyhow::anyhow!("Spotify authorization failed: {e}")),
+        Ok(Some(Ok(code))) => Ok(code),
+    }
+}
+
 /// Run a local HTTP server to receive the OAuth callback
 pub async fn run_oauth_callback_server(config: &OAuthConfig) -> Result<String> {
     use bytes::Bytes;
@@ -432,17 +462,7 @@ pub async fn run_oauth_callback_server(config: &OAuthConfig) -> Result<String> {
     use std::net::SocketAddr;
     use tokio::sync::mpsc;
 
-    // Parse the redirect URI to get the port
-    let redirect_uri = &config.redirect_uri;
-    let port = redirect_uri
-        .split(':')
-        .nth(2)
-        .unwrap_or("8888")
-        .split('/')
-        .next()
-        .unwrap_or("8888")
-        .parse::<u16>()
-        .unwrap_or(8888);
+    let (port, callback_path) = parse_redirect(&config.redirect_uri)?;
 
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr).await.context(format!(
@@ -453,7 +473,7 @@ pub async fn run_oauth_callback_server(config: &OAuthConfig) -> Result<String> {
     println!("Listening on http://{}", addr);
     println!("Waiting for Spotify callback...");
 
-    let (tx, mut rx) = mpsc::channel::<String>(1);
+    let (tx, mut rx) = mpsc::channel::<std::result::Result<String, String>>(1);
 
     // Spawn the server
     let handle = tokio::spawn(async move {
@@ -463,34 +483,31 @@ pub async fn run_oauth_callback_server(config: &OAuthConfig) -> Result<String> {
             };
             let stream = hyper_util::rt::TokioIo::new(stream);
             let tx = tx.clone();
+            let callback_path = callback_path.clone();
 
             let service = service_fn(move |req: Request<hyper::body::Incoming>| {
                 let uri = req.uri().clone();
                 let tx = tx.clone();
+                let callback_path = callback_path.clone();
                 async move {
-                    let path = uri.path();
-                    let query = uri.query().unwrap_or("");
-
-                    if path == "/callback" || path.ends_with("/callback") {
-                        // Parse the code from query string
-                        if let Some(code) = query
-                            .split('&')
-                            .find(|p| p.starts_with("code="))
-                            .map(|p| &p[5..])
-                        {
-                            // Send success response
-                            let body = Full::new(Bytes::from(
-                                "<html><body><h1>Success! You can close this window and return to the terminal.</h1></body></html>"
-                            ));
-                            let resp = Response::builder()
-                                .status(StatusCode::OK)
+                    if uri.path() == callback_path {
+                        let html = |status: StatusCode, page: &'static str| {
+                            Response::builder()
+                                .status(status)
                                 .header("Content-Type", "text/html")
-                                .body(body)
-                                .expect("static response builder should never fail");
-
-                            // Send the code to the main task
-                            let _ = tx.send(code.to_string()).await;
-                            return Ok::<_, hyper::Error>(resp);
+                                .body(Full::new(Bytes::from(page)))
+                                .expect("static response builder should never fail")
+                        };
+                        match parse_callback_query(uri.query().unwrap_or("")) {
+                            CallbackResult::Code { code, .. } => {
+                                let _ = tx.send(Ok(code)).await;
+                                return Ok::<_, hyper::Error>(html(StatusCode::OK, success_page()));
+                            }
+                            CallbackResult::Denied(reason) => {
+                                let _ = tx.send(Err(reason)).await;
+                                return Ok(html(StatusCode::OK, denied_page()));
+                            }
+                            CallbackResult::Missing => {}
                         }
                     }
 
@@ -513,16 +530,16 @@ pub async fn run_oauth_callback_server(config: &OAuthConfig) -> Result<String> {
         }
     });
 
-    // Wait for the code
-    let code = rx.recv().await.context("Callback server failed")?;
+    // Wait for the code, a denial, or the timeout
+    let result = wait_for_code(&mut rx, CALLBACK_TIMEOUT).await;
 
     // Give the server a moment to finish sending the response
-    tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
 
     // Abort the server task
     handle.abort();
 
-    Ok(code)
+    result
 }
 
 #[cfg(test)]
@@ -696,5 +713,40 @@ mod tests {
             (8888, "/custom".to_string())
         );
         assert!(parse_redirect("not a url").is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wait_for_code_times_out() {
+        let (_tx, mut rx) = tokio::sync::mpsc::channel::<std::result::Result<String, String>>(1);
+        let err = wait_for_code(&mut rx, std::time::Duration::from_secs(300))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("Timed out"));
+    }
+
+    #[tokio::test]
+    async fn wait_for_code_denied_is_err() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        tx.send(Err("access_denied".to_string())).await.unwrap();
+        let err = wait_for_code(&mut rx, std::time::Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("access_denied"));
+    }
+
+    #[tokio::test]
+    async fn wait_for_code_ok() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        tx.send(Ok("abc".to_string())).await.unwrap();
+        let code = wait_for_code(&mut rx, std::time::Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(code, "abc");
+    }
+
+    #[test]
+    fn deny_page_mentions_setup() {
+        assert!(denied_page().contains("joshify --setup"));
+        assert!(success_page().contains("Joshify is authorized"));
     }
 }
