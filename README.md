@@ -182,6 +182,9 @@ be opened — SSH, a container, WSL — open the printed URL yourself; the callb
 still resolves as long as you can reach `127.0.0.1:8888` from that browser.
 Under WSL that works from a Windows browser, because WSL2 shares localhost.
 
+The listener gives up after 5 minutes with a hint to re-run `joshify --setup`, and
+clicking Deny in the browser ends the wait immediately with a clear message.
+
 To skip the browser entirely, provide credentials you already have. **All of
 these are required together** — setting only some of them still opens a browser
 and waits:

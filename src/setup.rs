@@ -108,9 +108,9 @@ pub async fn run_oauth_flow(config: &OAuthConfig) -> Result<bool> {
     let code = run_oauth_callback_server(config).await?;
 
     println!("✓ Authorization received");
-    println!("✓ Tokens saved\n");
 
     exchange_code_for_token(config, &code).await?;
+    println!("✓ Tokens saved\n");
     Ok(false) // Fresh auth completed
 }
 
