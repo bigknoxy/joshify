@@ -66,7 +66,7 @@ pub struct PlayerState {
     pub current_track_name: Option<String>,
     pub current_artist_name: Option<String>,
     pub current_album_art_url: Option<String>,
-    pub current_album_art_data: Option<Vec<u8>>,
+    pub current_album_art_data: Option<std::sync::Arc<Vec<u8>>>,
     pub current_album_art_kitty: Option<Vec<u8>>,
     pub current_album_art_ascii: Option<Vec<ratatui::text::Line<'static>>>,
     pub current_track_uri: Option<String>,
@@ -329,7 +329,7 @@ mod tests {
         use ratatui::layout::Rect;
         let prev = PlayerState {
             current_track_uri: Some("spotify:track:a".to_string()),
-            current_album_art_data: Some(vec![1, 2, 3]),
+            current_album_art_data: Some(std::sync::Arc::new(vec![1, 2, 3])),
             current_album_art_ascii: Some(Vec::new()),
             art_rendered_for_area: Some(Rect::new(0, 0, 12, 6)),
             ..Default::default()
@@ -341,7 +341,10 @@ mod tests {
         };
         next.sync_art_with(&prev);
 
-        assert_eq!(next.current_album_art_data, Some(vec![1, 2, 3]));
+        assert_eq!(
+            next.current_album_art_data,
+            Some(std::sync::Arc::new(vec![1, 2, 3]))
+        );
         assert!(next.current_album_art_ascii.is_some());
         assert!(next.art_rendered_for_area.is_some());
     }
@@ -353,7 +356,7 @@ mod tests {
         use ratatui::layout::Rect;
         let prev = PlayerState {
             current_track_uri: Some("spotify:track:a".to_string()),
-            current_album_art_data: Some(vec![9]),
+            current_album_art_data: Some(std::sync::Arc::new(vec![9])),
             current_album_art_kitty: Some(Vec::new()),
             last_kitty_render_area: Some(Rect::new(0, 0, 1, 1)),
             kitty_written_sig: Some(42),
@@ -382,7 +385,7 @@ mod tests {
     fn test_clear_stale_art_if_track_changed_drops_old_cover() {
         let mut state = PlayerState {
             current_track_uri: Some("spotify:track:a".to_string()),
-            current_album_art_data: Some(vec![7]),
+            current_album_art_data: Some(std::sync::Arc::new(vec![7])),
             current_album_art_ascii: Some(Vec::new()),
             ..Default::default()
         };
@@ -393,7 +396,7 @@ mod tests {
 
         // Same track: art must survive.
         state.current_track_uri = Some("spotify:track:b".to_string());
-        state.current_album_art_data = Some(vec![7]);
+        state.current_album_art_data = Some(std::sync::Arc::new(vec![7]));
         state.clear_stale_art_if_track_changed(Some("spotify:track:b"));
         assert!(state.current_album_art_data.is_some());
     }
@@ -510,7 +513,7 @@ mod tests {
             current_track_name: Some("Test Track".to_string()),
             current_artist_name: Some("Test Artist".to_string()),
             current_album_art_url: Some("https://example.com/art.jpg".to_string()),
-            current_album_art_data: Some(vec![0x89, 0x50, 0x4E, 0x47]),
+            current_album_art_data: Some(std::sync::Arc::new(vec![0x89, 0x50, 0x4E, 0x47])),
             current_album_art_kitty: None,
             current_album_art_ascii: None,
             current_track_uri: Some("spotify:track:abc123".to_string()),
