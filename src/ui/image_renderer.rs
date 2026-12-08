@@ -95,9 +95,76 @@ pub fn write_image_to_stdout(
     }
 }
 
+/// Resize filter for album art. Triangle is far cheaper than the previous filter and
+/// visually indistinguishable at thumbnail sizes.
+pub const ART_FILTER: image::imageops::FilterType = image::imageops::FilterType::Triangle;
+
+/// True once `debounce_ms` has passed since the last resize event, so a drag
+/// resize re-processes the art once instead of on every event.
+pub fn should_reprocess(last_resize_ms: Option<u64>, now_ms: u64, debounce_ms: u64) -> bool {
+    matches!(last_resize_ms, Some(t) if now_ms.saturating_sub(t) >= debounce_ms)
+}
+
+/// Finished album art conversions, produced off the UI thread.
+pub struct PreparedArt {
+    pub uri: String,
+    pub kitty: Option<Vec<u8>>,
+    pub ascii: Option<Vec<Line<'static>>>,
+}
+
+/// Decode once and produce both the Kitty payload and the half-block lines.
+pub fn prepare_from_image(
+    img: &image::DynamicImage,
+    area: Rect,
+) -> (Option<Vec<u8>>, Option<Vec<Line<'static>>>) {
+    prepare_from_image_opts(img, area, true)
+}
+
+fn prepare_from_image_opts(
+    img: &image::DynamicImage,
+    area: Rect,
+    want_kitty: bool,
+) -> (Option<Vec<u8>>, Option<Vec<Line<'static>>>) {
+    let kitty = if want_kitty {
+        kitty_from_image(img, area)
+    } else {
+        None
+    };
+    (kitty, Some(ascii_from_image(img, area)))
+}
+
+/// Whether a finished conversion still belongs to the current track.
+pub fn accept_prepared(current_uri: Option<&str>, prepared_uri: &str) -> bool {
+    current_uri == Some(prepared_uri)
+}
+
+/// Convert art in a blocking task and send the result over `tx`. The image is
+/// decoded once; a failed decode yields the placeholder frame and no Kitty data.
+pub fn spawn_prepare_art(
+    uri: String,
+    data: std::sync::Arc<Vec<u8>>,
+    area: Rect,
+    want_kitty: bool,
+    tx: tokio::sync::mpsc::Sender<PreparedArt>,
+) {
+    tokio::task::spawn_blocking(move || {
+        let (kitty, ascii) = match image::load_from_memory(&data) {
+            Ok(img) => prepare_from_image_opts(&img, area, want_kitty),
+            Err(_) => (None, Some(create_ascii_border(area))),
+        };
+        let _ = tx.blocking_send(PreparedArt { uri, kitty, ascii });
+    });
+}
+
 /// Pre-process raw image data into a Kitty escape sequence.
 /// Call this ONCE when the image arrives, not every frame.
 pub fn prepare_kitty_image(image_data: &[u8], area: Rect) -> Option<Vec<u8>> {
+    let img = image::load_from_memory(image_data).ok()?;
+    kitty_from_image(&img, area)
+}
+
+/// Kitty escape sequence for an already decoded image.
+fn kitty_from_image(img: &image::DynamicImage, area: Rect) -> Option<Vec<u8>> {
     use base64::{engine::general_purpose::STANDARD, Engine};
 
     let cell_width = 8u32;
@@ -105,12 +172,7 @@ pub fn prepare_kitty_image(image_data: &[u8], area: Rect) -> Option<Vec<u8>> {
     let target_width = (area.width as u32 * cell_width).clamp(1, 200);
     let target_height = (area.height as u32 * cell_height).clamp(1, 200);
 
-    let img = image::load_from_memory(image_data).ok()?;
-    let resized = img.resize(
-        target_width,
-        target_height,
-        image::imageops::FilterType::Lanczos3,
-    );
+    let resized = img.resize(target_width, target_height, ART_FILTER);
     let mut buffer = Vec::new();
     resized
         .write_to(
@@ -276,10 +338,14 @@ pub fn render_album_art_as_lines(image_data: &[u8], area: Rect) -> Vec<Line<'sta
 /// reproduces the cover rather than a monochrome brightness ramp. Terminals
 /// without truecolour degrade to their nearest palette entry on their own.
 fn render_ascii(image_data: &[u8], area: Rect) -> Vec<Line<'static>> {
-    let Ok(img) = image::load_from_memory(image_data) else {
-        return create_ascii_border(area);
-    };
+    match image::load_from_memory(image_data) {
+        Ok(img) => ascii_from_image(&img, area),
+        Err(_) => create_ascii_border(area),
+    }
+}
 
+/// Half-block rendering for an already decoded image.
+fn ascii_from_image(img: &image::DynamicImage, area: Rect) -> Vec<Line<'static>> {
     let cols = area.width.min(40) as u32;
     let rows = area.height.min(20) as u32;
     if cols == 0 || rows == 0 {
@@ -289,7 +355,7 @@ fn render_ascii(image_data: &[u8], area: Rect) -> Vec<Line<'static>> {
     // Two pixels per cell vertically. Covers are square, and terminal cells are
     // roughly twice as tall as they are wide, so sampling this way keeps the
     // aspect ratio instead of squashing the image.
-    let resized = img.resize_exact(cols, rows * 2, image::imageops::FilterType::Triangle);
+    let resized = img.resize_exact(cols, rows * 2, ART_FILTER);
     let rgba = resized.to_rgba8();
 
     let mut lines = Vec::with_capacity(rows as usize);
@@ -604,5 +670,37 @@ mod tests {
         let area = Rect::new(0, 0, 10, 5);
         let result = write_image_to_stdout(b"any data", area, Protocol::Sixel);
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn should_reprocess_waits_for_debounce() {
+        assert!(!should_reprocess(None, 1000, 150));
+        assert!(!should_reprocess(Some(100), 200, 150));
+        assert!(should_reprocess(Some(100), 250, 150));
+    }
+
+    #[test]
+    fn prepare_kitty_image_still_produces_escape_sequence() {
+        let mut png = Vec::new();
+        image::DynamicImage::new_rgb8(4, 4)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let out = prepare_kitty_image(&png, Rect::new(0, 0, 4, 2)).expect("encodes");
+        assert!(out.windows(3).any(|w| w == b"\x1b_G"));
+    }
+
+    #[test]
+    fn prepare_from_image_returns_both_outputs() {
+        let img = image::DynamicImage::new_rgb8(4, 4);
+        let (kitty, ascii) = prepare_from_image(&img, Rect::new(0, 0, 4, 2));
+        assert!(kitty.is_some());
+        assert!(!ascii.expect("ascii lines").is_empty());
+    }
+
+    #[test]
+    fn stale_prepared_art_is_ignored() {
+        assert!(accept_prepared(Some("spotify:track:a"), "spotify:track:a"));
+        assert!(!accept_prepared(Some("spotify:track:a"), "spotify:track:b"));
+        assert!(!accept_prepared(None, "spotify:track:a"));
     }
 }

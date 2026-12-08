@@ -750,6 +750,9 @@ struct App {
     last_progress_tick_ms: u64,
     last_frame_time_ms: u64,
     last_art_fetch_ms: u64,
+    /// Area the pending art re-process is waiting on, and when it last changed.
+    resize_pending_area: Option<Rect>,
+    last_resize_ms: Option<u64>,
     event_batch: Vec<librespot::playback::player::PlayerEvent>,
     focus: FocusTarget,
     show_queue: bool,
@@ -815,6 +818,8 @@ impl App {
             last_progress_tick_ms: 0,
             last_frame_time_ms: 0,
             last_art_fetch_ms: 0,
+            resize_pending_area: None,
+            last_resize_ms: None,
             event_batch: Vec::with_capacity(32),
             focus: FocusTarget::Sidebar,
             show_queue: false,
@@ -1747,6 +1752,9 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
 
     // Channel for album art data (128 capacity for bursty loads)
     let (tx_art, mut rx_art) = tokio::sync::mpsc::channel::<(String, Vec<u8>)>(128);
+    // Converted art (decode + resize happen on a blocking thread)
+    let (tx_prepared, mut rx_prepared) =
+        tokio::sync::mpsc::channel::<joshify::ui::image_renderer::PreparedArt>(4);
 
     // Playback polls run in a task; at most one is in flight (see try_begin_poll)
     let (tx_poll, mut rx_poll) = tokio::sync::mpsc::channel::<PollResult>(2);
@@ -1988,6 +1996,7 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
         // Check for album art data results
         while let Ok((track_uri, art_data)) = rx_art.try_recv() {
             if app.player_state.current_track_uri.as_ref() == Some(&track_uri) {
+                let art_data = std::sync::Arc::new(art_data);
                 app.player_state.current_album_art_data = Some(art_data.clone());
                 if let Some(frame_area) = app.area {
                     let player_bar_height = 6u16;
@@ -1999,17 +2008,26 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                         album_art_width,
                         player_bar_height,
                     );
-                    app.player_state.current_album_art_kitty = if inline_images_supported {
-                        joshify::ui::image_renderer::prepare_kitty_image(&art_data, album_area)
-                    } else {
-                        None
-                    };
-                    app.player_state.current_album_art_ascii =
-                        Some(joshify::ui::image_renderer::render_album_art_as_lines(
-                            &art_data, album_area,
-                        ));
+                    joshify::ui::image_renderer::spawn_prepare_art(
+                        track_uri,
+                        art_data,
+                        album_area,
+                        inline_images_supported,
+                        tx_prepared.clone(),
+                    );
                     app.player_state.art_rendered_for_area = Some(album_area);
                 }
+            }
+        }
+
+        // Store finished art conversions (ignore results for a previous track)
+        while let Ok(prepared) = rx_prepared.try_recv() {
+            if joshify::ui::image_renderer::accept_prepared(
+                app.player_state.current_track_uri.as_deref(),
+                &prepared.uri,
+            ) {
+                app.player_state.current_album_art_kitty = prepared.kitty;
+                app.player_state.current_album_art_ascii = prepared.ascii;
             }
         }
 
@@ -2025,23 +2043,32 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                 album_art_width,
                 player_bar_height,
             );
-            if app.player_state.art_rendered_for_area != Some(current_album_area) {
+            if app.player_state.art_rendered_for_area == Some(current_album_area) {
+                app.resize_pending_area = None;
+                app.last_resize_ms = None;
+            } else if app.resize_pending_area != Some(current_album_area) {
+                // Area changed again: restart the debounce window.
+                app.resize_pending_area = Some(current_album_area);
+                app.last_resize_ms = Some(now);
+            }
+            if app.resize_pending_area == Some(current_album_area)
+                && joshify::ui::image_renderer::should_reprocess(app.last_resize_ms, now, 150)
+            {
+                app.resize_pending_area = None;
+                app.last_resize_ms = None;
                 // Invalidate last Kitty render area so the old position gets cleared
                 // on the next frame render. This prevents ghost images on resize.
-                if let Some(ref art_data) = app.player_state.current_album_art_data {
-                    app.player_state.current_album_art_kitty = if inline_images_supported {
-                        joshify::ui::image_renderer::prepare_kitty_image(
-                            art_data,
-                            current_album_area,
-                        )
-                    } else {
-                        None
-                    };
-                    app.player_state.current_album_art_ascii =
-                        Some(joshify::ui::image_renderer::render_album_art_as_lines(
-                            art_data,
-                            current_album_area,
-                        ));
+                if let (Some(art_data), Some(track_uri)) = (
+                    app.player_state.current_album_art_data.clone(),
+                    app.player_state.current_track_uri.clone(),
+                ) {
+                    joshify::ui::image_renderer::spawn_prepare_art(
+                        track_uri,
+                        art_data,
+                        current_album_area,
+                        inline_images_supported,
+                        tx_prepared.clone(),
+                    );
                     app.player_state.art_rendered_for_area = Some(current_album_area);
                 }
             }
