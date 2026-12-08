@@ -372,6 +372,64 @@ pub fn open_browser(url: &str) -> Result<()> {
     Ok(())
 }
 
+/// Convert an rspotify token into the credentials we persist
+fn credentials_from_token(token: &rspotify::Token) -> Credentials {
+    Credentials {
+        access_token: token.access_token.clone(),
+        refresh_token: token.refresh_token.clone(),
+        expires_at: token
+            .expires_at
+            .as_ref()
+            .map(|dt| dt.timestamp().max(0) as u64)
+            .unwrap_or(0),
+    }
+}
+
+/// Exchange a stored refresh token for fresh credentials.
+///
+/// Does not persist anything: the caller decides whether to save the result.
+/// Returns an error without touching the network when there is no refresh token.
+pub async fn refresh_credentials(config: &OAuthConfig, creds: &Credentials) -> Result<Credentials> {
+    use rspotify::{
+        clients::BaseClient, AuthCodeSpotify, Credentials as RspotifyCredentials, OAuth,
+    };
+
+    let refresh_token = creds
+        .refresh_token
+        .clone()
+        .context("No refresh token stored; authorization required")?;
+
+    let oauth = AuthCodeSpotify::new(
+        RspotifyCredentials::new(&config.client_id, &config.client_secret),
+        OAuth {
+            redirect_uri: config.redirect_uri.clone(),
+            scopes: scopes_set(),
+            ..Default::default()
+        },
+    );
+
+    // Seed an already-expired token so the refresh grant is used
+    *oauth.token.lock().await.expect("token lock") = Some(rspotify::Token {
+        access_token: creds.access_token.clone(),
+        refresh_token: Some(refresh_token.clone()),
+        expires_at: Some(chrono::Utc::now() - chrono::Duration::seconds(1)),
+        ..Default::default()
+    });
+
+    let fresh = oauth
+        .refetch_token()
+        .await
+        .context("Failed to refresh access token")?
+        .context("Spotify returned no token on refresh")?;
+
+    let mut refreshed = credentials_from_token(&fresh);
+    // Spotify may omit a new refresh token; keep the one we have
+    if refreshed.refresh_token.is_none() {
+        refreshed.refresh_token = Some(refresh_token);
+    }
+    Ok(refreshed)
+}
+
 /// Exchange authorization code for access token
 pub async fn exchange_code_for_token(config: &OAuthConfig, code: &str) -> Result<()> {
     use rspotify::{
@@ -397,14 +455,7 @@ pub async fn exchange_code_for_token(config: &OAuthConfig, code: &str) -> Result
     // Get the token from the oauth client
     if let Ok(token_guard) = oauth.token.lock().await {
         if let Some(ref token) = *token_guard {
-            let credentials = Credentials {
-                access_token: token.access_token.clone(),
-                refresh_token: token.refresh_token.clone(),
-                expires_at: token
-                    .expires_at
-                    .map(|dt: chrono::DateTime<_>| dt.timestamp() as u64)
-                    .unwrap_or(0),
-            };
+            let credentials = credentials_from_token(token);
             save_credentials(&credentials)?;
         }
     }
@@ -865,5 +916,41 @@ mod tests {
             expires_at: now + 30,
         };
         assert!(creds.is_expired());
+    }
+
+    #[test]
+    fn credentials_from_token_maps_fields() {
+        use chrono::TimeZone;
+        let token = rspotify::Token {
+            access_token: "a".into(),
+            refresh_token: Some("r".into()),
+            expires_at: Some(chrono::Utc.timestamp_opt(2_000_000_000, 0).unwrap()),
+            ..Default::default()
+        };
+        let creds = credentials_from_token(&token);
+        assert_eq!(creds.access_token, "a");
+        assert_eq!(creds.refresh_token.as_deref(), Some("r"));
+        assert_eq!(creds.expires_at, 2_000_000_000);
+    }
+
+    #[test]
+    fn credentials_from_token_without_expiry_is_zero() {
+        let token = rspotify::Token {
+            expires_at: None,
+            ..Default::default()
+        };
+        assert_eq!(credentials_from_token(&token).expires_at, 0);
+    }
+
+    #[tokio::test]
+    async fn refresh_without_refresh_token_is_err() {
+        let creds = Credentials {
+            access_token: "a".into(),
+            refresh_token: None,
+            expires_at: 0,
+        };
+        assert!(refresh_credentials(&OAuthConfig::default(), &creds)
+            .await
+            .is_err());
     }
 }
