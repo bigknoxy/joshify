@@ -963,6 +963,15 @@ async fn main() -> Result<()> {
     // Parse CLI arguments FIRST (before any terminal initialization)
     let args = CliArgs::parse();
 
+    // Secrets on argv are visible to other users via ps. Warn on stderr,
+    // before any terminal setup, and never echo the value.
+    for flag in joshify::secret_flags_used(&args) {
+        eprintln!(
+            "warning: {flag} is visible to other users; prefer {}",
+            joshify::secret_flag_env(flag)
+        );
+    }
+
     // Handle --help flag (before any terminal initialization)
     if args.help {
         CliArgs::print_help();

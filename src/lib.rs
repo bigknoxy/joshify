@@ -61,6 +61,102 @@ pub enum Subcommand {
     Uninstall(crate::manage::UninstallOptions),
 }
 
+/// Names of the secret-bearing flags that were given on the command line.
+pub fn secret_flags_used(args: &CliArgs) -> Vec<&'static str> {
+    let mut used = Vec::new();
+    if args.client_secret.is_some() {
+        used.push("--client-secret");
+    }
+    if args.access_token.is_some() {
+        used.push("--access-token");
+    }
+    if args.refresh_token.is_some() {
+        used.push("--refresh-token");
+    }
+    used
+}
+
+/// The environment variable that should be preferred over a secret flag.
+pub fn secret_flag_env(flag: &str) -> &'static str {
+    match flag {
+        "--client-secret" => "SPOTIFY_CLIENT_SECRET",
+        "--access-token" => "SPOTIFY_ACCESS_TOKEN",
+        _ => "SPOTIFY_REFRESH_TOKEN",
+    }
+}
+
+/// The full `--help` text.
+pub fn help_text() -> String {
+    let config = auth::get_config_dir()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "~/.config/joshify".to_string());
+    format!(
+        "Joshify - Terminal Spotify Client
+
+USAGE:
+    joshify [OPTIONS]
+
+QUICK START:
+    joshify --setup        Connect your Spotify account (opens a browser once)
+    joshify                Start the player
+
+OPTIONS:
+    --setup                Run credential setup and OAuth, then exit
+    --version, -V          Print the version and exit
+    --help, -h             Show this help message
+    --redirect-uri <URI>   OAuth Redirect URI (default: http://127.0.0.1:8888/callback)
+    --client-id <ID>       Spotify Client ID (or SPOTIFY_CLIENT_ID)
+    Flags also accept the --flag=value form.
+
+ADVANCED / CI:
+    --client-secret <SEC>  Spotify Client Secret (or SPOTIFY_CLIENT_SECRET)
+    --access-token <TOK>   Spotify Access Token (or SPOTIFY_ACCESS_TOKEN)
+    --refresh-token <TOK>  Spotify Refresh Token (or SPOTIFY_REFRESH_TOKEN)
+        Prefer the SPOTIFY_* environment variable for these three: values given
+        on the command line are visible to other users via ps and shell history.
+    --test-search          (debug) Test search API and exit
+
+COMMANDS:
+    update                 Update to the latest release (no-op if current)
+      --check              Report whether an update exists, change nothing
+      --version <TAG>      Install a specific release instead of the latest
+    uninstall              Remove joshify, keeping config and cache
+      --purge              Also delete config, credentials and cache
+      --keep-data          Explicitly keep them (the default)
+      --yes, -y            Do not prompt before deleting data
+
+ENVIRONMENT VARIABLES:
+    SPOTIFY_CLIENT_ID      Spotify Client ID
+    SPOTIFY_CLIENT_SECRET  Spotify Client Secret
+    SPOTIFY_ACCESS_TOKEN   Spotify Access Token
+    SPOTIFY_REFRESH_TOKEN  Spotify Refresh Token
+    SPOTIFY_TOKEN_EXPIRES_AT  Token expiry as a Unix timestamp
+    SPOTIFY_REDIRECT_URI   OAuth Redirect URI
+
+    SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET and one of
+    SPOTIFY_ACCESS_TOKEN / SPOTIFY_REFRESH_TOKEN must ALL be set
+    together to skip the browser. Setting only some of them still
+    opens a browser and waits for the callback.
+
+EXAMPLES:
+    # Interactive mode (default)
+    joshify
+
+    # Non-interactive with environment variables
+    export SPOTIFY_CLIENT_ID=xxx
+    export SPOTIFY_CLIENT_SECRET=yyy
+    export SPOTIFY_ACCESS_TOKEN=zzz
+    joshify
+
+FILES:
+    Config:  {config}
+    Log:     ~/.cache/joshify/logs/joshify.log
+
+Press ? inside the app for keyboard controls.
+"
+    )
+}
+
 /// A command-line usage error.
 #[derive(Debug, PartialEq, Eq)]
 pub enum CliError {
@@ -211,56 +307,7 @@ impl CliArgs {
     }
 
     pub fn print_help() {
-        println!("Joshify - Terminal Spotify Client");
-        println!();
-        println!("USAGE:");
-        println!("    joshify [OPTIONS]");
-        println!();
-        println!("OPTIONS:");
-        println!("    --client-id <ID>       Spotify Client ID (or SPOTIFY_CLIENT_ID)");
-        println!("    --client-secret <SEC>  Spotify Client Secret (or SPOTIFY_CLIENT_SECRET)");
-        println!("    --access-token <TOK>   Spotify Access Token (or SPOTIFY_ACCESS_TOKEN)");
-        println!("    --refresh-token <TOK>  Spotify Refresh Token (or SPOTIFY_REFRESH_TOKEN)");
-        println!("    --redirect-uri <URI>   OAuth Redirect URI (default: http://127.0.0.1:8888/callback)");
-        println!("    --setup                Run credential setup and OAuth, then exit");
-        println!("    --version, -V          Print the version and exit");
-        println!("    --test-search          Test search API and exit");
-        println!("    --help, -h             Show this help message");
-        println!();
-        println!("COMMANDS:");
-        println!("    update                 Update to the latest release (no-op if current)");
-        println!("      --check              Report whether an update exists, change nothing");
-        println!("      --version <TAG>      Install a specific release instead of the latest");
-        println!("    uninstall              Remove joshify, keeping config and cache");
-        println!("      --purge              Also delete config, credentials and cache");
-        println!("      --keep-data          Explicitly keep them (the default)");
-        println!("      --yes, -y            Do not prompt before deleting data");
-        println!();
-        println!("ENVIRONMENT VARIABLES:");
-        println!("    SPOTIFY_CLIENT_ID      Spotify Client ID");
-        println!("    SPOTIFY_CLIENT_SECRET  Spotify Client Secret");
-        println!("    SPOTIFY_ACCESS_TOKEN   Spotify Access Token");
-        println!("    SPOTIFY_REFRESH_TOKEN  Spotify Refresh Token");
-        println!("    SPOTIFY_TOKEN_EXPIRES_AT  Token expiry as a Unix timestamp");
-        println!("    SPOTIFY_REDIRECT_URI   OAuth Redirect URI");
-        println!();
-        println!("    SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET and one of");
-        println!("    SPOTIFY_ACCESS_TOKEN / SPOTIFY_REFRESH_TOKEN must ALL be set");
-        println!("    together to skip the browser. Setting only some of them still");
-        println!("    opens a browser and waits for the callback.");
-        println!();
-        println!("EXAMPLES:");
-        println!("    # Interactive mode (default)");
-        println!("    joshify");
-        println!();
-        println!("    # Non-interactive with environment variables");
-        println!("    export SPOTIFY_CLIENT_ID=xxx");
-        println!("    export SPOTIFY_CLIENT_SECRET=yyy");
-        println!("    export SPOTIFY_ACCESS_TOKEN=zzz");
-        println!("    joshify");
-        println!();
-        println!("    # Non-interactive with CLI flags");
-        println!("    joshify --client-id xxx --access-token zzz");
+        print!("{}", help_text());
     }
 }
 
@@ -353,5 +400,32 @@ mod cli_args_tests {
     fn no_args_ok() {
         let a = CliArgs::try_parse_from(argv(&["joshify"])).unwrap();
         assert!(a.client_id.is_none() && !a.help && !a.setup && a.command.is_none());
+    }
+}
+
+#[cfg(test)]
+mod help_tests {
+    use super::*;
+
+    #[test]
+    fn help_mentions_quick_start() {
+        let t = help_text();
+        assert!(t.contains("joshify --setup"));
+        assert!(t.contains("Press ? inside the app"));
+    }
+
+    #[test]
+    fn help_warns_about_secret_flags() {
+        assert!(help_text().contains("visible to other users"));
+    }
+
+    #[test]
+    fn secret_flags_used_lists_only_set_flags() {
+        let args = CliArgs {
+            client_secret: Some("s".into()),
+            ..Default::default()
+        };
+        assert_eq!(secret_flags_used(&args), vec!["--client-secret"]);
+        assert!(secret_flags_used(&CliArgs::default()).is_empty());
     }
 }
