@@ -15,8 +15,10 @@ pub fn render_queue_overlay(
     queue_state: &QueueState,
     selected_index: usize,
 ) {
-    let overlay_width = (area.width as f32 * 0.7).clamp(40.0, area.width as f32) as u16;
-    let overlay_height = (area.height as f32 * 0.7).clamp(15.0, area.height as f32) as u16;
+    // `f32::clamp` panics when min > max, which is what a terminal smaller
+    // than the minimum overlay size would produce.
+    let overlay_width = ((area.width as f32 * 0.7).max(40.0) as u16).min(area.width);
+    let overlay_height = ((area.height as f32 * 0.7).max(15.0) as u16).min(area.height);
     let overlay_x = (area.width - overlay_width) / 2;
     let overlay_y = (area.height - overlay_height) / 2;
     let overlay_area = Rect::new(overlay_x, overlay_y, overlay_width, overlay_height);
@@ -406,5 +408,22 @@ mod tests {
     fn test_prefix_width_correct() {
         const SEARCH_PREFIX: &str = "  / ";
         assert_eq!(test_display_width(SEARCH_PREFIX), 4);
+    }
+
+    #[test]
+    fn empty_queue_overlay_text() {
+        let queue = crate::state::queue_state::QueueState::new();
+        let out = crate::ui::test_util::render_to_string(80, 24, |f| {
+            super::render_queue_overlay(f, f.area(), &queue, 0);
+        });
+        assert!(out.contains("Queue is empty"), "{out}");
+    }
+
+    #[test]
+    fn queue_overlay_survives_a_small_terminal() {
+        let queue = crate::state::queue_state::QueueState::new();
+        let _ = crate::ui::test_util::render_to_string(40, 10, |f| {
+            super::render_queue_overlay(f, f.area(), &queue, 0);
+        });
     }
 }

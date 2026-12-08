@@ -395,14 +395,17 @@ fn render_playlist_list(
     layout_cache.playlist_items.clear();
 
     if playlists.is_empty() {
-        let widget = Paragraph::new(format!("{} No playlists found", symbols::DISC))
-            .style(Catppuccin::dim())
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .title(title)
-                    .border_style(Catppuccin::border()),
-            );
+        let widget = Paragraph::new(format!(
+            "{} No playlists yet. Create one in Spotify and it appears here.",
+            symbols::DISC
+        ))
+        .style(Catppuccin::dim())
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(title)
+                .border_style(Catppuccin::border()),
+        );
         frame.render_widget(widget, area);
         return;
     }
@@ -584,7 +587,10 @@ fn render_album_detail(
 
     // Track list
     if tracks.is_empty() {
-        let empty = Paragraph::new("  Loading tracks...").style(Catppuccin::dim());
+        // An album detail only exists once its tracks have loaded (failures
+        // become `ContentState::Error`), so an empty list is a loaded, empty
+        // album and not a pending load.
+        let empty = Paragraph::new("  This album is empty").style(Catppuccin::dim());
         frame.render_widget(empty, list_area);
         return;
     }
@@ -733,8 +739,7 @@ pub fn render_main_view(
 
     // Handle overlays first
     if let ContentState::Loading(action) = content_state {
-        let spinner = theme::spinner_frame();
-        let display_msg = format!("{} {}", spinner, load_action_display_owned(action));
+        let display_msg = theme::loading_label(&load_action_display_owned(action));
         let widget = Paragraph::new(display_msg.as_str())
             .style(Catppuccin::loading())
             .block(
@@ -821,8 +826,7 @@ pub fn render_main_view(
             frame.render_widget(widget, area);
         }
         ContentState::LoadingInProgress(action) => {
-            let spinner = theme::spinner_frame();
-            let display_msg = format!("{} {}", spinner, load_action_display_owned(action));
+            let display_msg = theme::loading_label(&load_action_display_owned(action));
             let widget = Paragraph::new(display_msg.as_str())
                 .style(Catppuccin::loading())
                 .block(
@@ -889,6 +893,22 @@ pub fn render_main_view(
         }
         ContentState::PlaylistTracks(name, tracks) => {
             let title = format!(" {} {}", symbols::DISC, name);
+            if tracks.is_empty() {
+                // Loaded successfully but has no tracks (load failures become
+                // `ContentState::Error`).
+                layout_cache.main_view = Some(area);
+                layout_cache.track_items.clear();
+                let widget = Paragraph::new(format!("{} This playlist is empty", symbols::DISC))
+                    .style(Catppuccin::dim())
+                    .block(
+                        Block::default()
+                            .borders(Borders::ALL)
+                            .title(title)
+                            .border_style(Catppuccin::border()),
+                    );
+                frame.render_widget(widget, area);
+                return;
+            }
             render_track_list(
                 frame,
                 area,
@@ -1264,5 +1284,86 @@ mod tests {
             .collect();
         assert!(text.contains("Not connected to Spotify"));
         assert!(text.contains("joshify --setup"));
+    }
+
+    #[test]
+    fn empty_track_list_says_no_tracks_found() {
+        let mut cache = LayoutCache::new();
+        let out = crate::ui::test_util::render_to_string(80, 24, |f| {
+            render_track_list(
+                f,
+                f.area(),
+                &[],
+                0,
+                0,
+                "Tracks",
+                Color::Reset,
+                None,
+                None,
+                &mut cache,
+            );
+        });
+        assert!(out.contains("No tracks found"), "{out}");
+    }
+
+    #[test]
+    fn empty_playlist_list_says_no_playlists_found() {
+        let mut cache = LayoutCache::new();
+        let out = crate::ui::test_util::render_to_string(80, 24, |f| {
+            render_playlist_list(
+                f,
+                f.area(),
+                &[],
+                0,
+                0,
+                "Playlists",
+                Color::Reset,
+                &mut cache,
+            );
+        });
+        assert!(out.contains("No playlists yet"), "{out}");
+    }
+
+    fn render_state(state: &ContentState) -> String {
+        let mut cache = LayoutCache::new();
+        crate::ui::test_util::render_to_string(80, 24, |f| {
+            render_main_view(
+                f,
+                f.area(),
+                state,
+                0,
+                0,
+                true,
+                Color::Reset,
+                None,
+                &mut cache,
+                None,
+            );
+        })
+    }
+
+    #[test]
+    fn loading_state_shows_label() {
+        let out = render_state(&ContentState::LoadingInProgress(
+            LoadAction::PlaylistTracks {
+                name: "Mix".to_string(),
+                id: "1".to_string(),
+            },
+        ));
+        assert!(out.contains("Loading Mix..."), "{out}");
+    }
+
+    #[test]
+    fn playlist_detail_empty_loaded_says_empty() {
+        let out = render_state(&ContentState::PlaylistTracks("Mix".to_string(), vec![]));
+        assert!(out.contains("This playlist is empty"), "{out}");
+        assert!(!out.contains("Loading"), "{out}");
+    }
+
+    #[test]
+    fn error_state_shows_message_without_retry_hint() {
+        let out = render_state(&ContentState::Error("Failed to load playlist: boom".into()));
+        assert!(out.contains("Failed to load playlist: boom"), "{out}");
+        assert!(!out.contains("retry"), "{out}");
     }
 }

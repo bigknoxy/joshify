@@ -609,4 +609,32 @@ mod tests {
         let result = zero.saturating_sub(10);
         assert_eq!(result, 0); // Saturates at 0, doesn't wrap to u16::MAX
     }
+
+    #[test]
+    fn player_bar_shows_track_and_artist() {
+        let mut cache = LayoutCache::new();
+        let out = crate::ui::test_util::render_to_string(100, 8, |f| {
+            render_player_bar(
+                f,
+                f.area(),
+                "Song",
+                "Band",
+                true,
+                30_000,
+                180_000,
+                50,
+                None,
+                None,
+                0,
+                false,
+                false,
+                RepeatMode::Off,
+                false,
+                &TitleScrollState::Static,
+                &mut cache,
+            );
+        });
+        assert!(out.contains("Song"), "{out}");
+        assert!(out.contains("Band"), "{out}");
+    }
 }

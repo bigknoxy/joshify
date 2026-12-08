@@ -322,6 +322,11 @@ pub fn spinner_frame() -> &'static str {
     symbols::SPINNER[idx]
 }
 
+/// Prefix a loading message with the current spinner frame.
+pub fn loading_label(base: &str) -> String {
+    format!("{} {}", spinner_frame(), base)
+}
+
 /// Format a volume level (0-100) into a visual indicator
 pub fn volume_indicator(volume: u32) -> (&'static str, Style) {
     match volume {
@@ -397,4 +402,14 @@ pub fn supports_true_color() -> bool {
     std::env::var("COLORTERM")
         .map(|v| v == "truecolor" || v == "24bit")
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod loading_label_tests {
+    use super::*;
+
+    #[test]
+    fn loading_label_contains_base() {
+        assert!(loading_label("Loading tracks...").ends_with("Loading tracks..."));
+    }
 }
