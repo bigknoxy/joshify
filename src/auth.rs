@@ -202,8 +202,17 @@ impl CredentialStore for NoStore {
     }
 }
 
-/// Save credentials to disk or OS keyring
-pub fn save_credentials(creds: &Credentials) -> Result<()> {
+/// Where saved credentials ended up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoreKind {
+    /// The operating system keyring.
+    Keyring,
+    /// `credentials.json` in the config directory.
+    File,
+}
+
+/// Save credentials to disk or OS keyring, reporting which one was used.
+pub fn save_credentials(creds: &Credentials) -> Result<StoreKind> {
     let config_dir = get_config_dir()?;
     if crate::keyring_store::is_keyring_available() {
         save_credentials_to(&KeyringStore, &config_dir, creds)
@@ -213,22 +222,19 @@ pub fn save_credentials(creds: &Credentials) -> Result<()> {
 }
 
 /// Save credentials to `store`, falling back to `config_dir/credentials.json`
-/// when the store rejects the write.
+/// when the store rejects the write. Returns the store that was written.
 pub fn save_credentials_to(
     store: &dyn CredentialStore,
     config_dir: &Path,
     creds: &Credentials,
-) -> Result<()> {
+) -> Result<StoreKind> {
     let secure_creds = SecureCredentials {
         access_token: creds.access_token.clone(),
         refresh_token: creds.refresh_token.clone(),
         expires_at: creds.expires_at,
     };
     match set_credentials_to(store, &secure_creds) {
-        Ok(()) => {
-            println!("Credentials saved to OS keyring");
-            return Ok(());
-        }
+        Ok(()) => return Ok(StoreKind::Keyring),
         Err(e) => {
             eprintln!("Keyring save failed: {}, falling back to file", e);
         }
@@ -241,7 +247,7 @@ pub fn save_credentials_to(
     let content = serde_json::to_string_pretty(creds).context("Failed to serialize credentials")?;
     write_private(&creds_path, content.as_bytes()).context("Failed to write credentials file")?;
 
-    Ok(())
+    Ok(StoreKind::File)
 }
 
 /// Load OAuth config from disk or environment
@@ -431,7 +437,10 @@ pub async fn refresh_credentials(config: &OAuthConfig, creds: &Credentials) -> R
 }
 
 /// Exchange authorization code for access token
-pub async fn exchange_code_for_token(config: &OAuthConfig, code: &str) -> Result<()> {
+pub async fn exchange_code_for_token(
+    config: &OAuthConfig,
+    code: &str,
+) -> Result<Option<StoreKind>> {
     use rspotify::{
         clients::OAuthClient, AuthCodeSpotify, Credentials as RspotifyCredentials, OAuth,
     };
@@ -456,11 +465,11 @@ pub async fn exchange_code_for_token(config: &OAuthConfig, code: &str) -> Result
     if let Ok(token_guard) = oauth.token.lock().await {
         if let Some(ref token) = *token_guard {
             let credentials = credentials_from_token(token);
-            save_credentials(&credentials)?;
+            return Ok(Some(save_credentials(&credentials)?));
         }
     }
 
-    Ok(())
+    Ok(None)
 }
 
 /// Outcome of parsing the OAuth redirect query string

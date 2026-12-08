@@ -4,8 +4,9 @@ use anyhow::Result;
 use dialoguer::{theme::ColorfulTheme, Input};
 
 use crate::auth::{
-    exchange_code_for_token, generate_state, get_oauth_url_with_state, open_browser,
-    run_oauth_callback_server, save_oauth_config, Credentials, OAuthConfig,
+    exchange_code_for_token, generate_state, get_config_dir, get_oauth_url_with_state,
+    open_browser, run_oauth_callback_server, save_oauth_config, Credentials, OAuthConfig,
+    StoreKind,
 };
 
 /// Run the interactive setup wizard
@@ -74,6 +75,16 @@ pub fn run_setup() -> Result<OAuthConfig> {
 
     println!("\n✓ Credentials saved\n");
     Ok(config)
+}
+
+/// Confirmation shown after credentials are saved: where they live and what
+/// to run next.
+pub fn saved_message(kind: StoreKind, config_dir: &std::path::Path) -> String {
+    let location = match kind {
+        StoreKind::Keyring => "the system keyring".to_string(),
+        StoreKind::File => format!("{} (file)", config_dir.join("credentials.json").display()),
+    };
+    format!("Saved credentials to {location}\n  Start joshify with: joshify")
 }
 
 /// What `run_oauth_flow` should do with whatever credentials are on disk
@@ -145,8 +156,9 @@ pub async fn run_oauth_flow(config: &OAuthConfig) -> Result<bool> {
 
     println!("✓ Authorization received");
 
-    exchange_code_for_token(config, &code).await?;
-    println!("✓ Tokens saved\n");
+    if let Some(kind) = exchange_code_for_token(config, &code).await? {
+        println!("✓ {}\n", saved_message(kind, &get_config_dir()?));
+    }
     Ok(false) // Fresh auth completed
 }
 
@@ -166,6 +178,22 @@ pub fn ensure_configured() -> Result<OAuthConfig> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_message_for_file_mentions_path() {
+        let msg = saved_message(StoreKind::File, std::path::Path::new("/cfg/joshify"));
+        assert!(msg.contains("/cfg/joshify"), "{msg}");
+        assert!(msg.contains("credentials.json"), "{msg}");
+        assert!(msg.contains("joshify"), "{msg}");
+    }
+
+    #[test]
+    fn saved_message_for_keyring_mentions_keyring() {
+        let msg = saved_message(StoreKind::Keyring, std::path::Path::new("/cfg/joshify"));
+        assert!(msg.contains("keyring"), "{msg}");
+        assert!(!msg.contains("credentials.json"), "{msg}");
+        assert!(msg.contains("joshify"), "{msg}");
+    }
 
     fn now() -> u64 {
         std::time::SystemTime::now()
