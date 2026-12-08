@@ -261,6 +261,42 @@ impl RemoteCommand {
 /// Every one of these used to be `let _ = guard.<cmd>().await` with no device
 /// id, so with no active Spotify device the key was simply dead: no music, no
 /// message, nothing in the UI to explain it.
+/// Send one transport command to `device_id` (None lets Spotify pick).
+async fn run_remote_command(
+    client: &joshify::api::SpotifyClient,
+    command: RemoteCommand,
+    device_id: Option<&str>,
+) -> anyhow::Result<()> {
+    match command {
+        RemoteCommand::Pause => client.playback_pause(device_id).await,
+        RemoteCommand::Resume => client.playback_resume(device_id).await,
+        RemoteCommand::Next => client.playback_next(device_id).await,
+        RemoteCommand::Previous => client.playback_previous(device_id).await,
+        RemoteCommand::Seek(pos) => client.seek(pos, device_id).await,
+        RemoteCommand::Volume(v) => client.set_volume(v, device_id).await,
+        RemoteCommand::Shuffle(on) => client.toggle_shuffle(on, device_id).await,
+        RemoteCommand::Repeat(state) => client.set_repeat(state, device_id).await,
+    }
+}
+
+/// Resolve a device by asking Spotify what is online. Best effort: a failed
+/// lookup yields None and Spotify applies the command to whatever is active.
+async fn lookup_device_id(
+    client: &joshify::api::SpotifyClient,
+    preferred: Option<&str>,
+) -> Option<String> {
+    client
+        .device_to_play_on(preferred)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|d| d.id)
+}
+
+/// Spawn a transport command. When `preferred_id` is known it is used
+/// directly (one API call); `/devices` is only consulted when no id is known
+/// or Spotify reports the device as missing, and then the command is retried
+/// once.
 fn spawn_remote_command(
     client: &Arc<Mutex<joshify::api::SpotifyClient>>,
     command: RemoteCommand,
@@ -272,26 +308,20 @@ fn spawn_remote_command(
     tokio::spawn(async move {
         let guard = c.lock().await;
 
-        // Best effort: if the device lookup itself fails, fall through with
-        // None and let Spotify apply the command to whatever is active. That
-        // is still better than refusing to send it.
-        let device = guard
-            .device_to_play_on(preferred_id.as_deref())
-            .await
-            .ok()
-            .flatten();
-        let device_id = device.as_ref().and_then(|d| d.id.as_deref());
+        let mut device_id = preferred_id.clone();
+        if device_id.is_none() {
+            device_id = lookup_device_id(&guard, None).await;
+        }
 
-        let result = match command {
-            RemoteCommand::Pause => guard.playback_pause(device_id).await,
-            RemoteCommand::Resume => guard.playback_resume(device_id).await,
-            RemoteCommand::Next => guard.playback_next(device_id).await,
-            RemoteCommand::Previous => guard.playback_previous(device_id).await,
-            RemoteCommand::Seek(pos) => guard.seek(pos, device_id).await,
-            RemoteCommand::Volume(v) => guard.set_volume(v, device_id).await,
-            RemoteCommand::Shuffle(on) => guard.toggle_shuffle(on, device_id).await,
-            RemoteCommand::Repeat(state) => guard.set_repeat(state, device_id).await,
-        };
+        let mut result = run_remote_command(&guard, command, device_id.as_deref()).await;
+        if preferred_id.is_some() {
+            if let Err(e) = &result {
+                if joshify::api::playback::is_no_device_error(e) {
+                    device_id = lookup_device_id(&guard, None).await;
+                    result = run_remote_command(&guard, command, device_id.as_deref()).await;
+                }
+            }
+        }
 
         if let Err(e) = result {
             tracing::warn!("{} failed: {}", command.describe(), e);
@@ -412,6 +442,37 @@ mod start_track {
     /// within. `preferred_id` is the device the user picked with 'd', if any - it
     /// is used when it is still online, otherwise we fall back to whatever Spotify
     /// reports as active. Success/failure is reported on `tx_feedback`.
+    /// Start `uri` (optionally within a playlist) on `device_id`.
+    async fn send_remote_play(
+        client: &joshify::api::SpotifyClient,
+        playlist_id: &Option<rspotify::model::PlaylistId<'static>>,
+        uri: &str,
+        device_id: &str,
+    ) -> anyhow::Result<()> {
+        match playlist_id {
+            Some(playlist_id) => {
+                tracing::info!(
+                    "Remote playback: playlist={} track={} device={}",
+                    playlist_id.id(),
+                    uri,
+                    device_id
+                );
+                client
+                    .start_context_playback_on(
+                        rspotify::model::PlayContextId::from(playlist_id.clone()),
+                        Some(rspotify::model::Offset::Uri(uri.to_string())),
+                        Some(device_id),
+                    )
+                    .await
+            }
+            None => {
+                client
+                    .start_playback_on(vec![uri.to_string()], None, Some(device_id))
+                    .await
+            }
+        }
+    }
+
     fn spawn_remote_play(
         client: &Arc<Mutex<joshify::api::SpotifyClient>>,
         track: (String, String, String),
@@ -423,6 +484,37 @@ mod start_track {
         let (name, artist, uri) = track;
         tokio::spawn(async move {
             let guard = c.lock().await;
+
+            let playlist_id = context_uri
+                .as_deref()
+                .and_then(|c| c.strip_prefix("spotify:playlist:"))
+                .and_then(|id| rspotify::model::PlaylistId::from_id(id).ok())
+                .map(|id| id.into_static());
+
+            // Fast path: the device id is already known (from the poll or the
+            // picker), so address it directly instead of listing devices first.
+            // Spotify's own "no such device" answer sends us down the full path.
+            if let Some(id) = preferred_id.as_deref() {
+                match send_remote_play(&guard, &playlist_id, &uri, id).await {
+                    Ok(()) => {
+                        let _ = tx_feedback
+                            .send(PlaybackFeedback::Started { name, artist, uri })
+                            .await;
+                        return;
+                    }
+                    Err(e) if joshify::api::playback::is_no_device_error(&e) => {
+                        tracing::info!("Preferred device unavailable ({e}); looking up devices");
+                    }
+                    Err(e) => {
+                        let _ = tx_feedback
+                            .send(PlaybackFeedback::Failed(format!(
+                                "Playback failed on the selected device: {e}"
+                            )))
+                            .await;
+                        return;
+                    }
+                }
+            }
 
             let device = match guard.device_to_play_on(preferred_id.as_deref()).await {
                 Ok(Some(device)) => device,
@@ -463,38 +555,13 @@ mod start_track {
                 if let Err(e) = guard.transfer_playback(&device_id).await {
                     tracing::warn!("Transfer to {} failed: {}", device.name, e);
                 }
+                // Give Spotify a moment to settle after a transfer; skipped when
+                // no transfer was issued.
                 tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
             }
 
-            let playlist_id = context_uri
-                .as_deref()
-                .and_then(|c| c.strip_prefix("spotify:playlist:"))
-                .and_then(|id| rspotify::model::PlaylistId::from_id(id).ok())
-                .map(|id| id.into_static());
-
-            let result = match playlist_id {
-                Some(playlist_id) => {
-                    tracing::info!(
-                        "Remote playback: playlist={} track={} device={}",
-                        playlist_id.id(),
-                        uri,
-                        device.name
-                    );
-                    guard
-                        .start_context_playback_on(
-                            rspotify::model::PlayContextId::from(playlist_id),
-                            Some(rspotify::model::Offset::Uri(uri.clone())),
-                            Some(&device_id),
-                        )
-                        .await
-                }
-                None => {
-                    tracing::info!("Remote playback: track={} device={}", uri, device.name);
-                    guard
-                        .start_playback_on(vec![uri.clone()], None, Some(&device_id))
-                        .await
-                }
-            };
+            tracing::info!("Remote playback: track={} device={}", uri, device.name);
+            let result = send_remote_play(&guard, &playlist_id, &uri, &device_id).await;
 
             let feedback = match result {
                 Ok(()) => PlaybackFeedback::Started { name, artist, uri },
