@@ -18,23 +18,7 @@ impl SpotifyClient {
 
         let oauth_config = OAuth {
             redirect_uri: config.redirect_uri.clone(),
-            scopes: HashSet::from([
-                "user-read-playback-state".to_string(),
-                "user-modify-playback-state".to_string(),
-                "user-read-currently-playing".to_string(),
-                "streaming".to_string(),
-                "playlist-read-private".to_string(),
-                "playlist-modify-private".to_string(),
-                "playlist-modify-public".to_string(),
-                "user-follow-modify".to_string(),
-                "user-follow-read".to_string(),
-                "user-library-modify".to_string(),
-                "user-library-read".to_string(),
-                "user-read-email".to_string(),
-                "user-read-private".to_string(),
-                "user-top-read".to_string(),
-                "user-read-recently-played".to_string(),
-            ]),
+            scopes: crate::auth::scopes_set(),
             ..Default::default()
         };
 

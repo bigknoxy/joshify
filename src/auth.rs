@@ -263,6 +263,30 @@ pub fn save_oauth_config_to(dir: &Path, config: &OAuthConfig) -> Result<()> {
     Ok(())
 }
 
+/// OAuth scopes requested for both the authorize URL and the token exchange
+pub const SCOPES: &[&str] = &[
+    "user-read-playback-state",
+    "user-modify-playback-state",
+    "user-read-currently-playing",
+    "streaming",
+    "playlist-read-private",
+    "playlist-modify-private",
+    "playlist-modify-public",
+    "user-follow-modify",
+    "user-follow-read",
+    "user-library-modify",
+    "user-library-read",
+    "user-read-email",
+    "user-read-private",
+    "user-top-read",
+    "user-read-recently-played",
+];
+
+/// `SCOPES` as the set type rspotify expects
+pub fn scopes_set() -> std::collections::HashSet<String> {
+    SCOPES.iter().map(|s| s.to_string()).collect()
+}
+
 /// Generate a random anti-CSRF `state` value: 32 ASCII alphanumeric characters
 pub fn generate_state() -> String {
     use rand::distributions::Alphanumeric;
@@ -285,24 +309,7 @@ pub fn state_matches(expected: &str, got: Option<&str>) -> bool {
 
 /// Build Spotify OAuth URL carrying the given anti-CSRF `state`
 pub fn get_oauth_url_with_state(config: &OAuthConfig, state: &str) -> Result<String> {
-    let scopes = [
-        "user-read-playback-state",
-        "user-modify-playback-state",
-        "user-read-currently-playing",
-        "streaming",
-        "playlist-read-private",
-        "playlist-modify-private",
-        "playlist-modify-public",
-        "user-follow-modify",
-        "user-follow-read",
-        "user-library-modify",
-        "user-library-read",
-        "user-read-email",
-        "user-read-private",
-        "user-top-read",
-        "user-read-recently-played",
-    ]
-    .join(" ");
+    let scopes = SCOPES.join(" ");
 
     let mut url = url::Url::parse("https://accounts.spotify.com/authorize")?;
     url.query_pairs_mut()
@@ -354,22 +361,12 @@ pub async fn exchange_code_for_token(config: &OAuthConfig, code: &str) -> Result
     use rspotify::{
         clients::OAuthClient, AuthCodeSpotify, Credentials as RspotifyCredentials, OAuth,
     };
-    use std::collections::HashSet;
 
     let creds = RspotifyCredentials::new(&config.client_id, &config.client_secret);
 
     let oauth_config = OAuth {
         redirect_uri: config.redirect_uri.clone(),
-        scopes: HashSet::from([
-            "user-read-playback-state".to_string(),
-            "user-modify-playback-state".to_string(),
-            "user-read-currently-playing".to_string(),
-            "streaming".to_string(),
-            "playlist-read-private".to_string(),
-            "playlist-modify-private".to_string(),
-            "user-library-read".to_string(),
-            "user-read-recently-played".to_string(),
-        ]),
+        scopes: scopes_set(),
         ..Default::default()
     };
 
@@ -806,5 +803,25 @@ mod tests {
         assert!(!state_matches("abc", None));
         assert!(!state_matches("abc", Some("x")));
         assert!(state_matches("abc", Some("abc")));
+    }
+
+    #[test]
+    fn scopes_in_authorize_url_match_const() {
+        let url = url::Url::parse(&get_oauth_url_with_state(&OAuthConfig::default(), "s").unwrap())
+            .unwrap();
+        let scope = url
+            .query_pairs()
+            .find(|(k, _)| k == "scope")
+            .map(|(_, v)| v.into_owned())
+            .unwrap();
+        let got: std::collections::HashSet<&str> = scope.split(' ').collect();
+        let want: std::collections::HashSet<&str> = SCOPES.iter().copied().collect();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn scopes_has_no_duplicates() {
+        let set: std::collections::HashSet<&&str> = SCOPES.iter().collect();
+        assert_eq!(set.len(), SCOPES.len());
     }
 }
