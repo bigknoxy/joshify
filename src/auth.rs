@@ -691,6 +691,16 @@ mod tests {
     }
 
     #[test]
+    fn corrupt_store_falls_through_to_file() {
+        let dir = tempfile::tempdir().unwrap();
+        save_credentials_to(&FailingStore, dir.path(), &sample()).unwrap();
+        let store = MemoryStore::default();
+        store.set("{not json").unwrap();
+        let loaded = load_credentials_from(&store, dir.path()).unwrap().unwrap();
+        assert_eq!(loaded.access_token, "access");
+    }
+
+    #[test]
     fn load_returns_none_when_nothing_saved() {
         let dir = tempfile::tempdir().unwrap();
         let store = MemoryStore::default();
