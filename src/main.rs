@@ -840,8 +840,7 @@ impl App {
         };
 
         if let Some((tracks, _context_name)) = tracks {
-            if self.selected_index < tracks.len() {
-                let track = &tracks[self.selected_index];
+            if let Some(track) = tracks.get(self.selected_index) {
                 self.highlighted_item = Some(HighlightedItem {
                     uri: track.uri.clone(),
                     name: track.name.clone(),
@@ -3265,8 +3264,8 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                             crossterm::event::KeyCode::Enter => {
                                 if let ContentState::DeviceSelector(ref entries) = app.content_state
                                 {
-                                    if !entries.is_empty() && app.selected_index < entries.len() {
-                                        match &entries[app.selected_index] {
+                                    if let Some(entry) = entries.get(app.selected_index) {
+                                        match entry {
                                             joshify::state::app_state::DeviceEntry::ThisDevice {
                                                 ..
                                             } => {
@@ -3663,7 +3662,7 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                                             if !tracks.is_empty()
                                                 && app.selected_index < tracks.len()
                                             => {
-                                                let track = &tracks[app.selected_index];
+                                                let Some(track) = tracks.get(app.selected_index) else { continue; };
 
                                                 // Ensure the context has the correct start_index
                                                 // This is critical for URI-based offset playback
@@ -3771,7 +3770,7 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                                             if !playlists.is_empty()
                                                 && app.selected_index < playlists.len()
                                             => {
-                                                let playlist = &playlists[app.selected_index];
+                                                let Some(playlist) = playlists.get(app.selected_index) else { continue; };
                                                 app.content_state = ContentState::Loading(
                                                     LoadAction::PlaylistTracks {
                                                         name: playlist.name.clone(),
@@ -3788,10 +3787,7 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                                         } => {
                                             match selected_tab {
                                                 LibraryTab::Albums => {
-                                                    if !albums.is_empty()
-                                                        && app.selected_index < albums.len()
-                                                    {
-                                                        let album = &albums[app.selected_index];
+                                                    if let Some(album) = albums.get(app.selected_index) {
                                                         // Push current state to nav stack before navigating
                                                         app.nav_stack.push(joshify::state::navigation_stack::NavigationEntry::Library {
                                                             albums: albums.clone(),
@@ -3811,10 +3807,7 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                                                     }
                                                 }
                                                 LibraryTab::Artists => {
-                                                    if !artists.is_empty()
-                                                        && app.selected_index < artists.len()
-                                                    {
-                                                        let artist = &artists[app.selected_index];
+                                                    if let Some(artist) = artists.get(app.selected_index) {
                                                         // Push current state to nav stack before navigating
                                                         app.nav_stack.push(joshify::state::navigation_stack::NavigationEntry::Library {
                                                             albums: albums.clone(),
@@ -3845,10 +3838,7 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                                                 tracks: tracks.clone()
                                             });
                                             // Play selected track from album
-                                            if !tracks.is_empty()
-                                                && app.selected_index < tracks.len()
-                                            {
-                                                let track = &tracks[app.selected_index];
+                                            if let Some(track) = tracks.get(app.selected_index) {
 
                                                 // Give playback an album context so
                                                 // auto-advance continues through the

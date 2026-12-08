@@ -8,6 +8,15 @@ use super::status::{StatusLevel, StatusMessage};
 use crate::album_art::AlbumArtCache;
 use ratatui::layout::Rect;
 
+/// Clamp a selection index into `0..len` (0 when the list is empty).
+pub fn clamp_index(selected: usize, len: usize) -> usize {
+    if len == 0 {
+        0
+    } else {
+        selected.min(len - 1)
+    }
+}
+
 /// Navigation items for the sidebar
 ///
 /// Note: Search is intentionally omitted from the sidebar navigation.
@@ -430,6 +439,8 @@ impl AppState {
     /// Scroll list down
     pub fn scroll_down(&mut self, len: usize) {
         if len > 0 {
+            // The list may have shrunk since the last key press.
+            self.selected_index = clamp_index(self.selected_index, len);
             self.selected_index = (self.selected_index + 1).min(len - 1);
             if self.selected_index >= self.scroll_offset + 10 {
                 self.scroll_offset = self.selected_index - 9;
@@ -502,5 +513,20 @@ mod status_tests {
         assert_eq!(state.status_message.as_ref().unwrap().text, "boom");
         state.set_status(StatusLevel::Info, "ok", 10);
         assert_eq!(state.status_message.as_ref().unwrap().text, "ok");
+    }
+
+    #[test]
+    fn clamp_index_empty_is_zero() {
+        assert_eq!(clamp_index(5, 0), 0);
+    }
+
+    #[test]
+    fn clamp_index_past_end_goes_to_last() {
+        assert_eq!(clamp_index(10, 3), 2);
+    }
+
+    #[test]
+    fn clamp_index_in_range_unchanged() {
+        assert_eq!(clamp_index(1, 3), 1);
     }
 }
