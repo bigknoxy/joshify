@@ -61,10 +61,54 @@ pub enum Subcommand {
     Uninstall(crate::manage::UninstallOptions),
 }
 
+/// A command-line usage error.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CliError {
+    UnknownOption(String),
+    MissingValue(String),
+}
+
+impl std::fmt::Display for CliError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CliError::UnknownOption(o) => write!(f, "unknown option '{o}'"),
+            CliError::MissingValue(o) => write!(f, "'{o}' requires a value"),
+        }
+    }
+}
+
+/// Turn `--flag=value` into `--flag`, `value`; everything else is untouched.
+pub fn split_equals_args(args: Vec<String>) -> Vec<String> {
+    let mut result = Vec::with_capacity(args.len());
+    for arg in args {
+        match arg.split_once('=') {
+            Some((flag, value)) if arg.starts_with("--") => {
+                result.push(flag.to_string());
+                result.push(value.to_string());
+            }
+            _ => result.push(arg),
+        }
+    }
+    result
+}
+
 impl CliArgs {
+    /// Parse the process arguments; on a usage error print it and exit 2.
     pub fn parse() -> Self {
+        match Self::try_parse_from(std::env::args().collect()) {
+            Ok(args) => args,
+            Err(e) => {
+                eprintln!("error: {e}");
+                eprintln!("Try 'joshify --help'.");
+                std::process::exit(2);
+            }
+        }
+    }
+
+    /// Parse `cli_args`, whose first element is the program name.
+    pub fn try_parse_from(cli_args: Vec<String>) -> Result<Self, CliError> {
         let mut args = CliArgs::default();
-        let cli_args: Vec<String> = std::env::args().collect();
+        let cli_args = split_equals_args(cli_args);
 
         if let Some(name) = cli_args.get(1) {
             let rest = &cli_args[2..];
@@ -75,7 +119,7 @@ impl CliArgs {
             // swallowed by the subcommand branch.
             if is_subcommand && (has("--help") || has("-h")) {
                 args.help = true;
-                return args;
+                return Ok(args);
             }
 
             match name.as_str() {
@@ -96,7 +140,7 @@ impl CliArgs {
                         check_only: has("--check"),
                         version: pinned,
                     }));
-                    return args;
+                    return Ok(args);
                 }
                 "uninstall" => {
                     args.command = Some(Subcommand::Uninstall(crate::manage::UninstallOptions {
@@ -105,7 +149,7 @@ impl CliArgs {
                         purge: has("--purge") && !has("--keep-data"),
                         assume_yes: has("--yes") || has("-y"),
                     }));
-                    return args;
+                    return Ok(args);
                 }
                 _ => {}
             }
@@ -117,18 +161,18 @@ impl CliArgs {
             match cli_args[i].as_str() {
                 flag @ ("--client-id" | "--client-secret" | "--access-token"
                 | "--refresh-token" | "--redirect-uri") => {
-                    if let Some(value) = cli_args.get(i + 1).cloned() {
-                        match flag {
-                            "--client-id" => args.client_id = Some(value),
-                            "--client-secret" => args.client_secret = Some(value),
-                            "--access-token" => args.access_token = Some(value),
-                            "--refresh-token" => args.refresh_token = Some(value),
-                            _ => args.redirect_uri = Some(value),
-                        }
-                        i += 2;
-                    } else {
-                        i += 1;
+                    let value = match cli_args.get(i + 1) {
+                        Some(v) if !v.starts_with("--") => v.clone(),
+                        _ => return Err(CliError::MissingValue(flag.to_string())),
+                    };
+                    match flag {
+                        "--client-id" => args.client_id = Some(value),
+                        "--client-secret" => args.client_secret = Some(value),
+                        "--access-token" => args.access_token = Some(value),
+                        "--refresh-token" => args.refresh_token = Some(value),
+                        _ => args.redirect_uri = Some(value),
                     }
+                    i += 2;
                 }
                 "--help" | "-h" => {
                     args.help = true;
@@ -146,13 +190,16 @@ impl CliArgs {
                     args.version = true;
                     i += 1;
                 }
+                other if other.starts_with('-') => {
+                    return Err(CliError::UnknownOption(other.to_string()));
+                }
                 _ => {
                     i += 1;
                 }
             }
         }
 
-        args
+        Ok(args)
     }
 
     /// Print the version and nothing else.
@@ -257,5 +304,54 @@ mod subcommand_tests {
         for text in ["    update ", "    uninstall ", "--purge", "--keep-data"] {
             assert!(lib_src.contains(text), "help text should mention {text}");
         }
+    }
+}
+
+#[cfg(test)]
+mod cli_args_tests {
+    use super::*;
+
+    fn argv(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn unknown_flag_is_error() {
+        assert_eq!(
+            CliArgs::try_parse_from(argv(&["joshify", "--acess-token", "x"])).unwrap_err(),
+            CliError::UnknownOption("--acess-token".into())
+        );
+    }
+
+    #[test]
+    fn value_flag_without_value_is_error() {
+        assert_eq!(
+            CliArgs::try_parse_from(argv(&["joshify", "--client-id"])).unwrap_err(),
+            CliError::MissingValue("--client-id".into())
+        );
+        assert_eq!(
+            CliArgs::try_parse_from(argv(&["joshify", "--client-id", "--setup"])).unwrap_err(),
+            CliError::MissingValue("--client-id".into())
+        );
+    }
+
+    #[test]
+    fn equals_form_parses() {
+        let a = CliArgs::try_parse_from(argv(&["joshify", "--client-id=abc"])).unwrap();
+        assert_eq!(a.client_id.as_deref(), Some("abc"));
+        let a = CliArgs::try_parse_from(argv(&["joshify", "--client-secret=a=b"])).unwrap();
+        assert_eq!(a.client_secret.as_deref(), Some("a=b"));
+    }
+
+    #[test]
+    fn known_flags_still_parse() {
+        let a = CliArgs::try_parse_from(argv(&["joshify", "--setup", "--version"])).unwrap();
+        assert!(a.setup && a.version);
+    }
+
+    #[test]
+    fn no_args_ok() {
+        let a = CliArgs::try_parse_from(argv(&["joshify"])).unwrap();
+        assert!(a.client_id.is_none() && !a.help && !a.setup && a.command.is_none());
     }
 }
