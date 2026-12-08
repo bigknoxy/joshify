@@ -99,6 +99,38 @@ pub fn get_config_dir() -> Result<PathBuf> {
     Ok(config_dir)
 }
 
+/// Create `dir` (and parents); on unix the directory is restricted to 0700.
+pub(crate) fn create_private_dir(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// Write `contents` to `path`; on unix the file is created 0600 and an
+/// existing file is tightened to 0600.
+pub(crate) fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        file.write_all(contents)?;
+    }
+    #[cfg(not(unix))]
+    std::fs::write(path, contents)?;
+    Ok(())
+}
+
 /// Load cached credentials from disk, keyring, or environment
 pub fn load_credentials() -> Result<Option<Credentials>> {
     // Environment variables have the highest priority
@@ -187,11 +219,11 @@ pub fn save_credentials_to(
     }
 
     // Fall back to disk cache
-    std::fs::create_dir_all(config_dir).context("Failed to create config directory")?;
+    create_private_dir(config_dir).context("Failed to create config directory")?;
 
     let creds_path = config_dir.join("credentials.json");
     let content = serde_json::to_string_pretty(creds).context("Failed to serialize credentials")?;
-    std::fs::write(creds_path, content).context("Failed to write credentials file")?;
+    write_private(&creds_path, content.as_bytes()).context("Failed to write credentials file")?;
 
     Ok(())
 }
@@ -222,11 +254,11 @@ pub fn save_oauth_config(config: &OAuthConfig) -> Result<()> {
 
 /// Save OAuth config to `dir/config.json`.
 pub fn save_oauth_config_to(dir: &Path, config: &OAuthConfig) -> Result<()> {
-    std::fs::create_dir_all(dir)?;
+    create_private_dir(dir)?;
 
     let config_path = dir.join("config.json");
     let content = serde_json::to_string_pretty(config)?;
-    std::fs::write(config_path, content)?;
+    write_private(&config_path, content.as_bytes())?;
 
     Ok(())
 }
@@ -521,5 +553,53 @@ mod tests {
         assert_eq!(loaded.client_id, "id");
         assert_eq!(loaded.client_secret, "secret");
         assert_eq!(loaded.redirect_uri, config.redirect_uri);
+    }
+
+    #[cfg(unix)]
+    fn mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saved_credentials_file_is_0600() {
+        let dir = tempfile::tempdir().unwrap();
+        save_credentials_to(&FailingStore, dir.path(), &sample()).unwrap();
+        assert_eq!(mode(&dir.path().join("credentials.json")), 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn config_dir_is_0700() {
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("joshify");
+        save_credentials_to(&FailingStore, &nested, &sample()).unwrap();
+        assert_eq!(mode(&nested), 0o700);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn oauth_config_file_is_0600() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = OAuthConfig {
+            client_id: "id".to_string(),
+            client_secret: "secret".to_string(),
+            redirect_uri: "http://127.0.0.1:1/cb".to_string(),
+        };
+        save_oauth_config_to(dir.path(), &config).unwrap();
+        assert_eq!(mode(&dir.path().join("config.json")), 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn existing_world_readable_file_is_tightened() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("credentials.json");
+        std::fs::write(&path, "{}").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        save_credentials_to(&FailingStore, dir.path(), &sample()).unwrap();
+        assert_eq!(mode(&path), 0o600);
     }
 }
