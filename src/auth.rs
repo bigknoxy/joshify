@@ -83,11 +83,27 @@ impl Credentials {
 
 impl Credentials {
     pub fn is_expired(&self) -> bool {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|dur| dur.as_secs() >= self.expires_at)
-            .unwrap_or(true)
+        is_expired_now(self.expires_at)
     }
+}
+
+/// Seconds before the real expiry at which a token already counts as expired
+pub const EXPIRY_SKEW_SECS: u64 = 60;
+
+/// Returns true when `now_secs` plus `EXPIRY_SKEW_SECS` has reached `expires_at`.
+///
+/// The skew makes tokens refresh slightly early so a request never goes out
+/// with a token that expires in flight.
+pub fn is_expired_at(expires_at: u64, now_secs: u64) -> bool {
+    now_secs.saturating_add(EXPIRY_SKEW_SECS) >= expires_at
+}
+
+/// `is_expired_at` against the system clock; an unreadable clock counts as expired
+pub fn is_expired_now(expires_at: u64) -> bool {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|dur| is_expired_at(expires_at, dur.as_secs()))
+        .unwrap_or(true)
 }
 
 pub fn get_config_dir() -> Result<PathBuf> {
@@ -823,5 +839,31 @@ mod tests {
     fn scopes_has_no_duplicates() {
         let set: std::collections::HashSet<&&str> = SCOPES.iter().collect();
         assert_eq!(set.len(), SCOPES.len());
+    }
+
+    #[test]
+    fn is_expired_at_applies_skew() {
+        assert!(is_expired_at(1030, 1000));
+        assert!(!is_expired_at(1061, 1000));
+        assert!(is_expired_at(1060, 1000));
+    }
+
+    #[test]
+    fn is_expired_at_zero_expiry_is_expired() {
+        assert!(is_expired_at(0, 1000));
+    }
+
+    #[test]
+    fn credentials_expiring_in_30s_are_expired() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let creds = Credentials {
+            access_token: "a".into(),
+            refresh_token: None,
+            expires_at: now + 30,
+        };
+        assert!(creds.is_expired());
     }
 }
