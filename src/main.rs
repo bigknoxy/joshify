@@ -1951,15 +1951,14 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                         track_id,
                         position_ms,
                         ..
-                    } => {
+                    }
                         // Periodic REAL position from librespot (1s interval).
                         // Only accepted for the track we believe is playing so
                         // a stale event can't rewind a freshly-loaded track.
-                        if Some(&track_id.to_uri()) == app.player_state.current_track_uri.as_ref() {
+                        if Some(&track_id.to_uri()) == app.player_state.current_track_uri.as_ref() => {
                             app.player_state.progress_ms = *position_ms;
                             app.last_progress_tick_ms = now;
                         }
-                    }
                     PlayerEvent::Loading {
                         track_id,
                         position_ms,
@@ -3441,10 +3440,10 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                                         ContentState::LikedSongs(tracks)
                                         | ContentState::LikedSongsPage { tracks, .. }
                                         | ContentState::PlaylistTracks(_, tracks)
-                                        | ContentState::SearchResults(_, tracks) => {
+                                        | ContentState::SearchResults(_, tracks)
                                             if !tracks.is_empty()
                                                 && app.selected_index < tracks.len()
-                                            {
+                                            => {
                                                 let track = &tracks[app.selected_index];
 
                                                 // Ensure the context has the correct start_index
@@ -3548,12 +3547,11 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                                                     );
                                                 }
                                             }
-                                        }
-                                        ContentState::Playlists(playlists) => {
+                                        ContentState::Playlists(playlists)
                                             // Enter on playlist - show its tracks
                                             if !playlists.is_empty()
                                                 && app.selected_index < playlists.len()
-                                            {
+                                            => {
                                                 let playlist = &playlists[app.selected_index];
                                                 app.content_state = ContentState::Loading(
                                                     LoadAction::PlaylistTracks {
@@ -3564,7 +3562,6 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                                                 app.selected_index = 0;
                                                 app.scroll_offset = 0;
                                             }
-                                        }
                                         ContentState::Library {
                                             albums,
                                             artists,
@@ -3726,17 +3723,17 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                         }
 
                         // h - Navigate left / back to sidebar
-                        crossterm::event::KeyCode::Char('h') => {
-                            if app.focus == FocusTarget::MainContent {
-                                app.focus = FocusTarget::Sidebar;
-                            }
+                        crossterm::event::KeyCode::Char('h')
+                            if app.focus == FocusTarget::MainContent =>
+                        {
+                            app.focus = FocusTarget::Sidebar;
                         }
 
                         // l - Navigate right / into main content
-                        crossterm::event::KeyCode::Char('l') => {
-                            if app.focus == FocusTarget::Sidebar {
-                                app.focus = FocusTarget::MainContent;
-                            }
+                        crossterm::event::KeyCode::Char('l')
+                            if app.focus == FocusTarget::Sidebar =>
+                        {
+                            app.focus = FocusTarget::MainContent;
                         }
 
                         // Sidebar navigation (when sidebar focused)
@@ -4161,55 +4158,52 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                             }
                         }
                         // Backspace - browser back navigation
-                        crossterm::event::KeyCode::Backspace => {
-                            if app.nav_stack.can_go_back() {
-                                app.nav_stack.back();
-                                if let Some(entry) = app.nav_stack.current().cloned() {
-                                    use joshify::state::navigation_stack::NavigationEntry;
-                                    match entry {
-                                        NavigationEntry::Home => {
-                                            app.content_state = ContentState::Home;
-                                            app.selected_nav = NavItem::Home;
-                                        }
-                                        NavigationEntry::Library { albums, artists } => {
-                                            app.content_state = ContentState::Library {
-                                                albums,
-                                                artists,
-                                                selected_tab: LibraryTab::Albums,
-                                            };
-                                            app.selected_nav = NavItem::Library;
-                                        }
-                                        NavigationEntry::AlbumDetail { album, tracks } => {
-                                            app.content_state =
-                                                ContentState::AlbumDetail { album, tracks };
-                                            app.selected_nav = NavItem::Library;
-                                        }
-                                        NavigationEntry::ArtistDetail { artist } => {
-                                            app.content_state =
-                                                ContentState::ArtistDetail { artist };
-                                            app.selected_nav = NavItem::Library;
-                                        }
-                                        NavigationEntry::Playlists(playlists) => {
-                                            app.content_state = ContentState::Playlists(playlists);
-                                            app.selected_nav = NavItem::Playlists;
-                                        }
-                                        NavigationEntry::PlaylistTracks { playlist, tracks } => {
-                                            app.content_state =
-                                                ContentState::PlaylistTracks(playlist.name, tracks);
-                                            app.selected_nav = NavItem::Playlists;
-                                        }
-                                        NavigationEntry::LikedSongs(tracks) => {
-                                            app.content_state = ContentState::LikedSongs(tracks);
-                                            app.selected_nav = NavItem::LikedSongs;
-                                        }
-                                        NavigationEntry::SearchResults { query, tracks } => {
-                                            app.content_state =
-                                                ContentState::SearchResults(query, tracks);
-                                        }
+                        crossterm::event::KeyCode::Backspace if app.nav_stack.can_go_back() => {
+                            app.nav_stack.back();
+                            if let Some(entry) = app.nav_stack.current().cloned() {
+                                use joshify::state::navigation_stack::NavigationEntry;
+                                match entry {
+                                    NavigationEntry::Home => {
+                                        app.content_state = ContentState::Home;
+                                        app.selected_nav = NavItem::Home;
                                     }
-                                    app.selected_index = 0;
-                                    app.scroll_offset = 0;
+                                    NavigationEntry::Library { albums, artists } => {
+                                        app.content_state = ContentState::Library {
+                                            albums,
+                                            artists,
+                                            selected_tab: LibraryTab::Albums,
+                                        };
+                                        app.selected_nav = NavItem::Library;
+                                    }
+                                    NavigationEntry::AlbumDetail { album, tracks } => {
+                                        app.content_state =
+                                            ContentState::AlbumDetail { album, tracks };
+                                        app.selected_nav = NavItem::Library;
+                                    }
+                                    NavigationEntry::ArtistDetail { artist } => {
+                                        app.content_state = ContentState::ArtistDetail { artist };
+                                        app.selected_nav = NavItem::Library;
+                                    }
+                                    NavigationEntry::Playlists(playlists) => {
+                                        app.content_state = ContentState::Playlists(playlists);
+                                        app.selected_nav = NavItem::Playlists;
+                                    }
+                                    NavigationEntry::PlaylistTracks { playlist, tracks } => {
+                                        app.content_state =
+                                            ContentState::PlaylistTracks(playlist.name, tracks);
+                                        app.selected_nav = NavItem::Playlists;
+                                    }
+                                    NavigationEntry::LikedSongs(tracks) => {
+                                        app.content_state = ContentState::LikedSongs(tracks);
+                                        app.selected_nav = NavItem::LikedSongs;
+                                    }
+                                    NavigationEntry::SearchResults { query, tracks } => {
+                                        app.content_state =
+                                            ContentState::SearchResults(query, tracks);
+                                    }
                                 }
+                                app.selected_index = 0;
+                                app.scroll_offset = 0;
                             }
                         }
                         crossterm::event::KeyCode::Esc => {
