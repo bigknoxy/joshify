@@ -378,6 +378,50 @@ pub async fn exchange_code_for_token(config: &OAuthConfig, code: &str) -> Result
     Ok(())
 }
 
+/// Outcome of parsing the OAuth redirect query string
+#[derive(Debug, PartialEq, Eq)]
+pub enum CallbackResult {
+    Code { code: String, state: Option<String> },
+    Denied(String),
+    Missing,
+}
+
+/// Parse the callback query: `error` wins over `code`; values are percent-decoded
+pub fn parse_callback_query(query: &str) -> CallbackResult {
+    let mut code = None;
+    let mut state = None;
+    let mut error = None;
+
+    for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+        match key.as_ref() {
+            "code" => code = Some(value.to_string()),
+            "state" => state = Some(value.to_string()),
+            "error" => error = Some(value.to_string()),
+            _ => (),
+        }
+    }
+
+    if let Some(err) = error {
+        return CallbackResult::Denied(err);
+    }
+
+    match code {
+        Some(c) => CallbackResult::Code { code: c, state },
+        None => CallbackResult::Missing,
+    }
+}
+
+/// Extract `(port, path)` from the configured redirect URI
+pub fn parse_redirect(redirect_uri: &str) -> Result<(u16, String)> {
+    let url = url::Url::parse(redirect_uri).context("not a url")?;
+    let port = match url.port() {
+        Some(p) => p,
+        None if url.scheme() == "http" => 8888,
+        None => return Err(anyhow::anyhow!("missing port for scheme {}", url.scheme())),
+    };
+    Ok((port, url.path().to_string()))
+}
+
 /// Run a local HTTP server to receive the OAuth callback
 pub async fn run_oauth_callback_server(config: &OAuthConfig) -> Result<String> {
     use bytes::Bytes;
@@ -601,5 +645,56 @@ mod tests {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         save_credentials_to(&FailingStore, dir.path(), &sample()).unwrap();
         assert_eq!(mode(&path), 0o600);
+    }
+
+    #[test]
+    fn parse_callback_query_decodes_code() {
+        assert_eq!(
+            parse_callback_query("code=a%2Bb&state=s"),
+            CallbackResult::Code {
+                code: "a+b".into(),
+                state: Some("s".into())
+            }
+        );
+    }
+
+    #[test]
+    fn parse_callback_query_denied() {
+        assert_eq!(
+            parse_callback_query("error=access_denied"),
+            CallbackResult::Denied("access_denied".into())
+        );
+    }
+
+    #[test]
+    fn parse_callback_query_error_wins_over_code() {
+        assert!(matches!(
+            parse_callback_query("code=x&error=access_denied"),
+            CallbackResult::Denied(_)
+        ));
+    }
+
+    #[test]
+    fn parse_callback_query_missing() {
+        assert_eq!(parse_callback_query(""), CallbackResult::Missing);
+    }
+
+    #[test]
+    fn parse_redirect_cases() {
+        let ok = |u: &str| parse_redirect(u).unwrap();
+        assert_eq!(
+            ok("http://localhost:8888/callback"),
+            (8888, "/callback".to_string())
+        );
+        assert_eq!(
+            ok("http://127.0.0.1/callback"),
+            (8888, "/callback".to_string())
+        );
+        assert_eq!(ok("http://[::1]:9000/cb"), (9000, "/cb".to_string()));
+        assert_eq!(
+            ok("http://localhost:8888/custom"),
+            (8888, "/custom".to_string())
+        );
+        assert!(parse_redirect("not a url").is_err());
     }
 }
