@@ -5,7 +5,7 @@ use dialoguer::{theme::ColorfulTheme, Input};
 
 use crate::auth::{
     exchange_code_for_token, generate_state, get_oauth_url_with_state, open_browser,
-    run_oauth_callback_server, save_oauth_config, OAuthConfig,
+    run_oauth_callback_server, save_oauth_config, Credentials, OAuthConfig,
 };
 
 /// Run the interactive setup wizard
@@ -76,15 +76,50 @@ pub fn run_setup() -> Result<OAuthConfig> {
     Ok(config)
 }
 
+/// What `run_oauth_flow` should do with whatever credentials are on disk
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum SetupAction {
+    /// The stored token is still valid
+    UseExisting,
+    /// The token expired but a refresh token is available
+    TryRefresh,
+    /// No usable credentials: authorize in the browser
+    Browser,
+}
+
+/// Decide how to obtain a usable session from the stored credentials
+pub fn setup_action(creds: Option<&Credentials>) -> SetupAction {
+    match creds {
+        None => SetupAction::Browser,
+        Some(c) if !c.is_expired() => SetupAction::UseExisting,
+        Some(c) if c.refresh_token.is_some() => SetupAction::TryRefresh,
+        Some(_) => SetupAction::Browser,
+    }
+}
+
 /// Run the OAuth browser flow
 pub async fn run_oauth_flow(config: &OAuthConfig) -> Result<bool> {
-    use crate::auth::load_credentials;
+    use crate::auth::{load_credentials, refresh_credentials, save_credentials};
 
-    // Check for existing valid credentials
-    if let Some(creds) = load_credentials()? {
-        if !creds.is_expired() {
-            return Ok(true); // Already authenticated
+    // Reuse a valid session, or renew an expired one, before bothering the user
+    let existing = load_credentials()?;
+    match setup_action(existing.as_ref()) {
+        SetupAction::UseExisting => return Ok(true),
+        SetupAction::TryRefresh => {
+            if let Some(creds) = existing.as_ref() {
+                match refresh_credentials(config, creds).await {
+                    Ok(fresh) => {
+                        save_credentials(&fresh)?;
+                        println!("✓ Session refreshed\n");
+                        return Ok(true);
+                    }
+                    Err(e) => {
+                        tracing::warn!("Token refresh failed, falling back to browser: {e:#}");
+                    }
+                }
+            }
         }
+        SetupAction::Browser => {}
     }
 
     println!("\nStep 2: Authorize Joshify with Spotify");
@@ -125,5 +160,48 @@ pub fn ensure_configured() -> Result<OAuthConfig> {
             println!("\nNo credentials found. Running setup...\n");
             run_setup()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn now() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    }
+
+    fn creds(expires_at: u64, refresh: Option<&str>) -> Credentials {
+        Credentials {
+            access_token: "a".into(),
+            refresh_token: refresh.map(String::from),
+            expires_at,
+        }
+    }
+
+    #[test]
+    fn setup_action_none_is_browser() {
+        assert_eq!(setup_action(None), SetupAction::Browser);
+    }
+
+    #[test]
+    fn setup_action_valid_token_uses_existing() {
+        let c = creds(now() + 3600, Some("r"));
+        assert_eq!(setup_action(Some(&c)), SetupAction::UseExisting);
+    }
+
+    #[test]
+    fn setup_action_expired_with_refresh_tries_refresh() {
+        let c = creds(now().saturating_sub(10), Some("r"));
+        assert_eq!(setup_action(Some(&c)), SetupAction::TryRefresh);
+    }
+
+    #[test]
+    fn setup_action_expired_without_refresh_is_browser() {
+        let c = creds(now().saturating_sub(10), None);
+        assert_eq!(setup_action(Some(&c)), SetupAction::Browser);
     }
 }
