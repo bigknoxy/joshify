@@ -4,8 +4,8 @@ use anyhow::Result;
 use dialoguer::{theme::ColorfulTheme, Input};
 
 use crate::auth::{
-    exchange_code_for_token, get_oauth_url, open_browser, run_oauth_callback_server,
-    save_oauth_config, OAuthConfig,
+    exchange_code_for_token, generate_state, get_oauth_url_with_state, open_browser,
+    run_oauth_callback_server, save_oauth_config, OAuthConfig,
 };
 
 /// Run the interactive setup wizard
@@ -89,7 +89,8 @@ pub async fn run_oauth_flow(config: &OAuthConfig) -> Result<bool> {
 
     println!("\nStep 2: Authorize Joshify with Spotify");
 
-    let auth_url = get_oauth_url(config)?;
+    let state = generate_state();
+    let auth_url = get_oauth_url_with_state(config, &state)?;
 
     // Never hard-fail on the browser: on a headless box, over SSH, or under
     // WSL there may be no browser to launch, but the user can still open the
@@ -105,7 +106,7 @@ pub async fn run_oauth_flow(config: &OAuthConfig) -> Result<bool> {
     println!("  Callback listener: {}", config.redirect_uri);
     println!("  Waiting for authorization (Ctrl-C to cancel)...\n");
 
-    let code = run_oauth_callback_server(config).await?;
+    let code = run_oauth_callback_server(config, &state).await?;
 
     println!("✓ Authorization received");
 
