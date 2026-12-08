@@ -1066,9 +1066,15 @@ async fn main() -> Result<()> {
     let log_dir = std::env::var_os("HOME")
         .map(|h| std::path::PathBuf::from(h).join(".cache/joshify"))
         .unwrap_or_else(|| std::env::temp_dir().join("joshify"));
+    if let Err(e) = joshify::logging::rotate_if_needed(&log_dir, joshify::logging::MAX_LOG_SIZE) {
+        eprintln!("warning: could not rotate logs: {e}");
+    }
     let log_file = joshify::logging::open_log_file(&log_dir)?;
+    // Events are written on a background thread so the UI never blocks on disk.
+    // The guard flushes pending lines on drop, so it must outlive the app.
+    let (log_writer, _log_guard) = tracing_appender::non_blocking(log_file);
     tracing_subscriber::fmt()
-        .with_writer(log_file)
+        .with_writer(log_writer)
         .with_env_filter(tracing_subscriber::EnvFilter::new(
             joshify::logging::default_filter(std::env::var("RUST_LOG").ok().as_deref()),
         ))
