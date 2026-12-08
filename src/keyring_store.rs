@@ -43,6 +43,17 @@ pub trait CredentialStore {
     fn delete(&self) -> Result<()>;
 }
 
+/// Environment variable that disables the OS keyring when set to any value.
+///
+/// With `JOSHIFY_NO_KEYRING` set, [`is_keyring_available`] returns `false`,
+/// reads behave as "no entry", and writes fail so callers use the file
+/// fallback. CI and headless hosts set it so nothing touches a login store.
+pub const NO_KEYRING_ENV: &str = "JOSHIFY_NO_KEYRING";
+
+fn keyring_disabled() -> bool {
+    std::env::var_os(NO_KEYRING_ENV).is_some()
+}
+
 /// The real OS keyring.
 pub struct KeyringStore;
 
@@ -54,6 +65,9 @@ impl KeyringStore {
 
 impl CredentialStore for KeyringStore {
     fn get(&self) -> Result<Option<String>> {
+        if keyring_disabled() {
+            return Ok(None);
+        }
         match Self::entry()?.get_password() {
             Ok(password) => Ok(Some(password)),
             Err(keyring::Error::NoEntry) => Ok(None),
@@ -65,12 +79,18 @@ impl CredentialStore for KeyringStore {
     }
 
     fn set(&self, value: &str) -> Result<()> {
+        if keyring_disabled() {
+            anyhow::bail!("OS keyring disabled by {NO_KEYRING_ENV}");
+        }
         Self::entry()?
             .set_password(value)
             .context("Failed to save credentials to keyring")
     }
 
     fn delete(&self) -> Result<()> {
+        if keyring_disabled() {
+            return Ok(());
+        }
         match Self::entry()?.delete_password() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(e) => Err(e).context("Failed to delete credentials from keyring"),
@@ -137,8 +157,13 @@ pub fn delete_credentials_keyring() -> Result<()> {
     KeyringStore.delete()
 }
 
-/// Check if keyring is available
+/// Check if keyring is available.
+///
+/// Always `false` when `JOSHIFY_NO_KEYRING` is set (see [`NO_KEYRING_ENV`]).
 pub fn is_keyring_available() -> bool {
+    if keyring_disabled() {
+        return false;
+    }
     keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).is_ok()
 }
 
@@ -216,5 +241,18 @@ mod tests {
         set_credentials_to(&store, &sample()).unwrap();
         store.delete().unwrap();
         assert!(get_credentials_from(&store).unwrap().is_none());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn no_keyring_env_disables_availability() {
+        std::env::set_var(NO_KEYRING_ENV, "1");
+        let available = is_keyring_available();
+        let got = KeyringStore.get();
+        let set = KeyringStore.set("x");
+        std::env::remove_var(NO_KEYRING_ENV);
+        assert!(!available);
+        assert!(got.unwrap().is_none());
+        assert!(set.is_err());
     }
 }

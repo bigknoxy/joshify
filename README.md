@@ -224,6 +224,8 @@ Or write the two config files directly. Both live in
 - **Do not run as root.** A root session has no `PULSE_SERVER` and a different
   `$HOME`, so neither audio nor the OS keyring works. Credentials silently fall
   back to a file, and local playback has no device.
+- Set `JOSHIFY_NO_KEYRING=1` to skip the OS keyring on purpose (headless hosts,
+  CI): credentials are then read from and written to the config file.
 - **Remote (Spotify Connect) mode works out of the box** — joshify controls
   playback on another device with no audio setup at all.
 - **Local playback** needs WSLg (which provides a PulseAudio server) and
@@ -399,8 +401,8 @@ cd joshify
 # Install dependencies (the Rust toolchain is pinned to 1.95.0 by rust-toolchain.toml)
 cargo build
 
-# Run tests
-cargo test
+# Run tests (JOSHIFY_NO_KEYRING=1 keeps them off the OS keyring)
+JOSHIFY_NO_KEYRING=1 cargo test
 
 # Run with mock data
 JOSHIFY_MOCK=1 cargo run

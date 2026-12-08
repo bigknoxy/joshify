@@ -166,6 +166,8 @@ jobs:
         if: steps.rust-check.outputs.has_rust == 'true'
         # Skip --all-features to avoid pulling optional native deps
         # (libchafa-dev, etc.) the runner may not have.
+        env:
+          JOSHIFY_NO_KEYRING: "1"
         run: cargo test --locked
 
   clippy-stable:

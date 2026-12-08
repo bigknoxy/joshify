@@ -103,7 +103,6 @@ Target: **80% line coverage** on critical paths.
 |------|-------------|----------|
 | `test_album_art_timeout` | Fetch times out — graceful fallback, no panic | Yes |
 | `test_malformed_json` | Spotify returns invalid JSON — error logged, app continues | Yes |
-| `test_keyring_failure` | Keyring returns Err — plaintext fallback works | Yes |
 | `test_token_expiry_mid_session` | Token expires during use — graceful re-auth prompt | Yes |
 
 ## Running Tests
