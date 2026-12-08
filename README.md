@@ -188,6 +188,9 @@ clicking Deny in the browser ends the wait immediately with a clear message.
 If a saved session has expired but includes a refresh token, `joshify --setup`
 renews it silently and only opens the browser when the refresh fails.
 
+Unknown options and value flags without a value are rejected with exit code 2
+(for example `joshify --setpu`). Both `--client-id abc` and `--client-id=abc` work.
+
 To skip the browser entirely, provide credentials you already have. **All of
 these are required together** — setting only some of them still opens a browser
 and waits:
