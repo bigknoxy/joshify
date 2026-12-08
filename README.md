@@ -188,6 +188,10 @@ clicking Deny in the browser ends the wait immediately with a clear message.
 If a saved session has expired but includes a refresh token, `joshify --setup`
 renews it silently and only opens the browser when the refresh fails.
 
+If sign-in fails when the TUI starts, the status line says what to do (for example
+`Your Spotify login expired. Run: joshify --setup`) and the Home pane shows a
+`Not connected to Spotify` banner with the log location until you are connected.
+
 Unknown options and value flags without a value are rejected with exit code 2
 (for example `joshify --setpu`). Both `--client-id abc` and `--client-id=abc` work.
 

@@ -1442,7 +1442,8 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                 Some(Arc::new(Mutex::new(client)))
             }
             Err(e) => {
-                app.status_message = Some(format!("Spotify auth error: {}", e));
+                tracing::error!("auth error: {e:#}");
+                app.status_message = Some(joshify::ui::errors::auth_error_hint(&e));
                 None
             }
         }
