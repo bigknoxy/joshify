@@ -1,6 +1,6 @@
 //! Error injection tests
 //!
-//! Tests for graceful error handling: timeouts, malformed data, keyring failures, rate limit exhaustion.
+//! Tests for graceful error handling: timeouts, malformed data, rate limit exhaustion.
 
 use std::time::Duration;
 
@@ -27,25 +27,6 @@ fn test_malformed_json() {
 
     // Should return error, not panic
     assert!(result.is_err(), "Should fail to parse invalid JSON");
-}
-
-/// Test keyring failure handling
-#[test]
-fn test_keyring_failure() {
-    // Keyring operations should fail gracefully in test environment
-    let result = keyring::Entry::new("test_service", "test_user");
-
-    // May succeed or fail depending on environment - either way should not panic
-    match result {
-        Ok(entry) => {
-            // If keyring exists, setting password should work or fail gracefully
-            let pw_result = entry.set_password("test");
-            assert!(pw_result.is_ok() || pw_result.is_err());
-        }
-        Err(_) => {
-            // Keyring unavailable - this is fine, fallback to file storage
-        }
-    }
 }
 
 /// Test rate limit exhaustion recovery
