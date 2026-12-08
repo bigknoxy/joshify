@@ -8,6 +8,34 @@ use super::status::{StatusLevel, StatusMessage};
 use crate::album_art::AlbumArtCache;
 use ratatui::layout::Rect;
 
+/// Minimum gap between two frames (about 30 fps).
+pub const MIN_FRAME_INTERVAL_MS: u64 = 33;
+/// Redraw cadence while a track is playing (progress bar).
+pub const PLAYING_REDRAW_MS: u64 = 250;
+/// Redraw cadence while a loading spinner is visible.
+pub const LOADING_REDRAW_MS: u64 = 100;
+/// Safety net: never leave the screen untouched longer than this.
+pub const IDLE_REDRAW_MS: u64 = 1000;
+
+/// Decide whether the main loop should draw a frame now.
+///
+/// Draws when state changed (`needs_redraw`, rate limited to
+/// `MIN_FRAME_INTERVAL_MS`), periodically while playing or loading so the
+/// progress bar and spinner advance, and at least once per `IDLE_REDRAW_MS`.
+pub fn should_draw(
+    needs_redraw: bool,
+    is_playing: bool,
+    loading: bool,
+    now_ms: u64,
+    last_frame_ms: u64,
+) -> bool {
+    let elapsed = now_ms.saturating_sub(last_frame_ms);
+    (needs_redraw && elapsed >= MIN_FRAME_INTERVAL_MS)
+        || (is_playing && elapsed >= PLAYING_REDRAW_MS)
+        || (loading && elapsed >= LOADING_REDRAW_MS)
+        || elapsed >= IDLE_REDRAW_MS
+}
+
 /// Navigation items for the sidebar
 ///
 /// Note: Search is intentionally omitted from the sidebar navigation.
@@ -502,5 +530,33 @@ mod status_tests {
         assert_eq!(state.status_message.as_ref().unwrap().text, "boom");
         state.set_status(StatusLevel::Info, "ok", 10);
         assert_eq!(state.status_message.as_ref().unwrap().text, "ok");
+    }
+
+    #[test]
+    fn idle_does_not_draw() {
+        assert!(!should_draw(false, false, false, 600, 500));
+    }
+
+    #[test]
+    fn dirty_draws_but_is_rate_limited() {
+        assert!(should_draw(true, false, false, 1000, 900));
+        assert!(!should_draw(true, false, false, 910, 900));
+    }
+
+    #[test]
+    fn playing_draws_every_250ms() {
+        assert!(!should_draw(false, true, false, 1100, 1000));
+        assert!(should_draw(false, true, false, 1250, 1000));
+    }
+
+    #[test]
+    fn loading_draws_every_100ms() {
+        assert!(!should_draw(false, false, true, 1050, 1000));
+        assert!(should_draw(false, false, true, 1100, 1000));
+    }
+
+    #[test]
+    fn idle_heartbeat_after_a_second() {
+        assert!(should_draw(false, false, false, 2000, 1000));
     }
 }
