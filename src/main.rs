@@ -1437,6 +1437,7 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
             || args.refresh_token.is_some());
 
     let mut app = App::new();
+    app.album_art_cache.spawn_prune();
 
     // Probed before the TUI takes the screen (ALSA writes diagnostics
     // straight to stderr from C, which would otherwise land in the middle
@@ -2097,6 +2098,7 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                             if let Some(ref client) = client {
                                 let c = client.clone();
                                 let tx_art = tx_art.clone();
+                                let art_cache = app.album_art_cache.clone();
                                 let uri = audio_item.uri.clone();
                                 tokio::spawn(async move {
                                     if let Some(track_id) = uri.strip_prefix("spotify:track:") {
@@ -2111,13 +2113,11 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                                                     .first()
                                                     .map(|i| i.url.clone())
                                                 {
-                                                    if let Ok(resp) = reqwest::get(&art_url).await {
-                                                        if let Ok(data) = resp.bytes().await {
-                                                            tracing::info!("Album art received: {} bytes for {}", data.len(), uri);
-                                                            let _ = tx_art
-                                                                .send((uri, data.to_vec()))
-                                                                .await;
-                                                        }
+                                                    if let Some(data) =
+                                                        art_cache.get_or_fetch(&art_url).await
+                                                    {
+                                                        tracing::info!("Album art received: {} bytes for {}", data.len(), uri);
+                                                        let _ = tx_art.send((uri, data)).await;
                                                     }
                                                 }
                                             }

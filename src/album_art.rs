@@ -11,6 +11,13 @@ use lru::LruCache;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
+
+/// Maximum total size of the on-disk album art cache.
+pub const CACHE_MAX_BYTES: u64 = 200 * 1024 * 1024;
+
+/// Maximum age of a cached album art file before it is pruned.
+pub const CACHE_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 /// Album art cache (cloneable via Arc)
 /// Uses LRU cache with 50 entry limit to bound memory usage
@@ -18,6 +25,7 @@ use std::sync::Arc;
 pub struct AlbumArtCache {
     cache: Arc<tokio::sync::Mutex<LruCache<String, Vec<u8>>>>,
     cache_dir: Option<PathBuf>,
+    client: reqwest::Client,
 }
 
 impl Default for AlbumArtCache {
@@ -42,6 +50,7 @@ impl AlbumArtCache {
                 NonZeroUsize::new(50).unwrap(),
             ))),
             cache_dir,
+            client: build_client(),
         }
     }
 
@@ -53,6 +62,20 @@ impl AlbumArtCache {
                 NonZeroUsize::new(50).unwrap(),
             ))),
             cache_dir: Some(dir),
+            client: build_client(),
+        }
+    }
+
+    /// Prune the on-disk cache (age and size caps) on a blocking thread.
+    pub fn spawn_prune(&self) {
+        if let Some(dir) = self.cache_dir.clone() {
+            tokio::task::spawn_blocking(move || {
+                match prune_cache_dir(&dir, CACHE_MAX_BYTES, CACHE_MAX_AGE) {
+                    Ok(0) => {}
+                    Ok(n) => tracing::debug!("Pruned {} album art cache file(s)", n),
+                    Err(e) => tracing::warn!("Failed to prune album art cache: {}", e),
+                }
+            });
         }
     }
 
@@ -73,8 +96,8 @@ impl AlbumArtCache {
             let cache_key = url_to_filename(url);
             let cache_path = cache_dir.join(&cache_key);
 
-            if cache_path.exists() {
-                match std::fs::read(&cache_path) {
+            if tokio::fs::try_exists(&cache_path).await.unwrap_or(false) {
+                match tokio::fs::read(&cache_path).await {
                     Ok(data) => {
                         if validate_art_bytes(200, &data).is_some() {
                             let mut cache_guard = self.cache.lock().await;
@@ -83,7 +106,7 @@ impl AlbumArtCache {
                         }
                         // Poisoned entry: remove it so a re-fetch can succeed.
                         tracing::warn!("Removed invalid cached album art for {}", url);
-                        let _ = std::fs::remove_file(&cache_path);
+                        let _ = tokio::fs::remove_file(&cache_path).await;
                     }
                     Err(e) => {
                         tracing::warn!("Failed to read cached album art: {}", e);
@@ -93,8 +116,7 @@ impl AlbumArtCache {
         }
 
         // Download from URL with timeout
-        use tokio::time::{timeout, Duration};
-        match timeout(Duration::from_secs(10), reqwest::get(url)).await {
+        match tokio::time::timeout(Duration::from_secs(10), self.client.get(url).send()).await {
             Ok(Ok(response)) => {
                 let status = response.status().as_u16();
                 match response.bytes().await {
@@ -110,7 +132,7 @@ impl AlbumArtCache {
                         // Save to disk cache
                         if let Some(ref cache_dir) = self.cache_dir {
                             let cache_key = url_to_filename(url);
-                            let _ = std::fs::write(cache_dir.join(&cache_key), &data);
+                            let _ = tokio::fs::write(cache_dir.join(&cache_key), &data).await;
                         }
 
                         let mut cache_guard = self.cache.lock().await;
@@ -133,6 +155,60 @@ impl AlbumArtCache {
             }
         }
     }
+}
+
+fn build_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap_or_default()
+}
+
+/// Remove files older than `max_age`, then the oldest files until the
+/// remaining total fits in `max_bytes`. Returns the number removed. A
+/// missing directory is not an error.
+pub fn prune_cache_dir(
+    dir: &std::path::Path,
+    max_bytes: u64,
+    max_age: Duration,
+) -> std::io::Result<usize> {
+    if !dir.exists() {
+        return Ok(0);
+    }
+    let now = std::time::SystemTime::now();
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir)?.flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_file() {
+            files.push((entry.path(), meta.modified().unwrap_or(now), meta.len()));
+        }
+    }
+
+    let mut removed = 0usize;
+    let mut kept = Vec::new();
+    for (path, modified, len) in files {
+        let age = now.duration_since(modified).unwrap_or_default();
+        if age > max_age {
+            if std::fs::remove_file(&path).is_ok() {
+                removed += 1;
+            }
+        } else {
+            kept.push((path, modified, len));
+        }
+    }
+
+    let mut total: u64 = kept.iter().map(|(_, _, len)| *len).sum();
+    kept.sort_by_key(|(_, modified, _)| *modified);
+    for (path, _, len) in kept {
+        if total <= max_bytes {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            removed += 1;
+            total = total.saturating_sub(len);
+        }
+    }
+    Ok(removed)
 }
 
 /// Validate an album-art HTTP response before it is trusted or cached.
@@ -239,5 +315,66 @@ mod tests {
 
         let result = cache.get_or_fetch("file://invalid-host/ok.png").await;
         assert_eq!(result, Some(PNG_1X1.to_vec()));
+    }
+
+    fn prune_test_dir(name: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("joshify_{name}_{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn set_age(path: &std::path::Path, age: Duration) {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - age)
+            .unwrap();
+    }
+
+    #[test]
+    fn prune_removes_old_files() {
+        let dir = prune_test_dir("prune_old");
+        let old = dir.join("old");
+        let new = dir.join("new");
+        std::fs::write(&old, b"old-art").unwrap();
+        std::fs::write(&new, b"new-art").unwrap();
+        set_age(&old, Duration::from_secs(40 * 24 * 60 * 60));
+
+        let removed = prune_cache_dir(&dir, u64::MAX, CACHE_MAX_AGE).unwrap();
+        assert_eq!(removed, 1);
+        assert!(!old.exists());
+        assert!(new.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prune_enforces_size_cap() {
+        let dir = prune_test_dir("prune_cap");
+        let paths: Vec<PathBuf> = [30u64, 20, 10]
+            .iter()
+            .map(|age| {
+                let p = dir.join(format!("art_{age}"));
+                std::fs::write(&p, b"0123456789").unwrap();
+                set_age(&p, Duration::from_secs(*age));
+                p
+            })
+            .collect();
+
+        let removed = prune_cache_dir(&dir, 20, CACHE_MAX_AGE).unwrap();
+        assert_eq!(removed, 1);
+        assert!(!paths[0].exists(), "oldest file is evicted first");
+        assert!(paths[1].exists() && paths[2].exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prune_on_missing_dir_is_ok() {
+        let dir = std::env::temp_dir().join("joshify_prune_missing_dir_does_not_exist");
+        assert_eq!(prune_cache_dir(&dir, 0, CACHE_MAX_AGE).unwrap(), 0);
     }
 }
