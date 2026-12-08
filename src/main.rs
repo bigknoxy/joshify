@@ -1,5 +1,6 @@
 use anyhow::Result;
 use joshify::auth::OAuthConfig;
+use joshify::keys::{map_key, Action, KeyContext};
 use joshify::playback::domain::PlaybackContext;
 use joshify::playback::PlaybackMode;
 use joshify::player::LocalPlayer;
@@ -3413,8 +3414,20 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                         }
                     }
 
+                    let key_action = map_key(
+                        &KeyContext {
+                            search_active: app.search_state.is_active,
+                            help_open: app.help_content.is_some(),
+                            device_selector_open: matches!(
+                                app.content_state,
+                                ContentState::DeviceSelector(_)
+                            ),
+                        },
+                        key,
+                    );
+
                     // Global play/pause - works from ANY focus
-                    if key.code == crossterm::event::KeyCode::Char(' ') {
+                    if key_action == Some(Action::TogglePlayPause) {
                         if app.playback_mode == PlaybackMode::Local {
                             if let Some(ref player) = app.local_player {
                                 if app.player_state.is_playing {
@@ -3441,7 +3454,7 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                     }
 
                     // Shuffle toggle (s) - works from ANY focus
-                    if key.code == crossterm::event::KeyCode::Char('s') {
+                    if key_action == Some(Action::ToggleShuffle) {
                         // Local playback has no shuffle: the queue is walked in
                         // order by advance(). Claiming "Shuffle: ON" here lit an
                         // indicator that changed nothing about what played next.
@@ -3479,7 +3492,7 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                     }
 
                     // Repeat toggle (r) - cycles Off → Context → Track → Off
-                    if key.code == crossterm::event::KeyCode::Char('r') {
+                    if key_action == Some(Action::CycleRepeat) {
                         // Same as shuffle: local playback ignores repeat entirely.
                         if app.playback_mode == PlaybackMode::Local {
                             app.set_status(
@@ -3574,15 +3587,10 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                         continue;
                     }
 
-                    match key.code {
+                    match (key_action, key.code) {
                         // Focus navigation
-                        crossterm::event::KeyCode::Tab => {
-                            if key
-                                .modifiers
-                                .contains(crossterm::event::KeyModifiers::SHIFT)
-                            {
-                                app.focus_previous();
-                            } else if app.focus == FocusTarget::MainContent {
+                        (Some(Action::NextPane), _) => {
+                            if app.focus == FocusTarget::MainContent {
                                 // When main content is focused, Tab switches tabs in Library view
                                 if matches!(app.content_state, ContentState::Library { .. }) {
                                     // Switch library tab
@@ -3615,12 +3623,12 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                                 app.focus_next();
                             }
                         }
-                        crossterm::event::KeyCode::BackTab => {
+                        (Some(Action::PrevPane), _) => {
                             app.focus_previous();
                         }
 
                         // Enter key - action based on current focus
-                        crossterm::event::KeyCode::Enter => {
+                        (Some(Action::Activate), _) => {
                             match app.focus {
                                 FocusTarget::Sidebar => {
                                     // Select current nav item - show content AND transfer focus to main content
@@ -4007,21 +4015,19 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                         }
 
                         // h - Navigate left / back to sidebar
-                        crossterm::event::KeyCode::Char('h')
+                        (Some(Action::FocusSidebar), _)
                             if app.focus == FocusTarget::MainContent =>
                         {
                             app.focus = FocusTarget::Sidebar;
                         }
 
                         // l - Navigate right / into main content
-                        crossterm::event::KeyCode::Char('l')
-                            if app.focus == FocusTarget::Sidebar =>
-                        {
+                        (Some(Action::FocusContent), _) if app.focus == FocusTarget::Sidebar => {
                             app.focus = FocusTarget::MainContent;
                         }
 
                         // Sidebar navigation (when sidebar focused)
-                        crossterm::event::KeyCode::Char('j') | crossterm::event::KeyCode::Down => {
+                        (Some(Action::MoveDown), _) => {
                             if app.focus == FocusTarget::Sidebar {
                                 let current_idx = app.selected_nav as usize;
                                 let next_idx =
@@ -4144,7 +4150,7 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                                 }
                             }
                         }
-                        crossterm::event::KeyCode::Char('k') | crossterm::event::KeyCode::Up => {
+                        (Some(Action::MoveUp), _) => {
                             if app.focus == FocusTarget::Sidebar {
                                 let current_idx = app.selected_nav as usize;
                                 let next_idx = if current_idx == 0 {
@@ -4209,7 +4215,7 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                         }
 
                         // Playback controls (work from any focus)
-                        crossterm::event::KeyCode::Char('n') => {
+                        (Some(Action::NextTrack), _) => {
                             if app.playback_mode == PlaybackMode::Local {
                                 // Explicit advance through the same queue →
                                 // context path as EndOfTrack (stop() relied on
@@ -4225,7 +4231,7 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                                 );
                             }
                         }
-                        crossterm::event::KeyCode::Char('p') => {
+                        (Some(Action::PrevTrack), _) => {
                             if app.playback_mode == PlaybackMode::Local {
                                 match app.local_history.pop() {
                                     Some(prev_uri) => {
@@ -4273,7 +4279,7 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                                 );
                             }
                         }
-                        crossterm::event::KeyCode::Left => {
+                        (_, crossterm::event::KeyCode::Left) => {
                             if app.playback_mode == PlaybackMode::Local {
                                 if let Some(ref player) = app.local_player {
                                     let new_pos = joshify::playback_keys::seek_back_position(
@@ -4299,7 +4305,7 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                                 );
                             }
                         }
-                        crossterm::event::KeyCode::Right => {
+                        (_, crossterm::event::KeyCode::Right) => {
                             if app.playback_mode == PlaybackMode::Local {
                                 if let Some(ref player) = app.local_player {
                                     let new_pos = joshify::playback_keys::seek_forward_position(
@@ -4324,7 +4330,7 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                                 );
                             }
                         }
-                        crossterm::event::KeyCode::Char('+') => {
+                        (Some(Action::VolumeUp), _) => {
                             let previous_volume = app.player_state.volume;
                             app.player_state.volume = (app.player_state.volume + 5).min(100);
                             if app.playback_mode == PlaybackMode::Local {
@@ -4343,7 +4349,7 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                                 );
                             }
                         }
-                        crossterm::event::KeyCode::Char('-') => {
+                        (Some(Action::VolumeDown), _) => {
                             let previous_volume = app.player_state.volume;
                             app.player_state.volume = app.player_state.volume.saturating_sub(5);
                             if app.playback_mode == PlaybackMode::Local {
@@ -4364,15 +4370,15 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                         }
 
                         // Device selector
-                        crossterm::event::KeyCode::Char('d') => {
+                        (Some(Action::OpenDevices), _) => {
                             app.content_state = ContentState::Loading(LoadAction::Devices);
                             app.selected_index = 0;
                         }
                         // Queue toggle
-                        crossterm::event::KeyCode::Char('Q') => {
+                        (Some(Action::ToggleQueue), _) => {
                             app.show_queue = !app.show_queue;
                         }
-                        crossterm::event::KeyCode::Char('a') => {
+                        (_, crossterm::event::KeyCode::Char('a')) => {
                             // Add highlighted track to local queue
                             if let Some(ref highlighted) = app.highlighted_item {
                                 let entry = joshify::state::queue_state::QueueEntry {
@@ -4431,7 +4437,7 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                         // with dialoguer, so the TUI has to give the terminal
                         // back for the duration or the prompts are unreadable
                         // (issue #46).
-                        crossterm::event::KeyCode::Char('c') => {
+                        (_, crossterm::event::KeyCode::Char('c')) => {
                             let result = suspend_tui(&mut terminal, joshify::setup::run_setup);
                             app.set_status(
                                 StatusLevel::Info,
@@ -4447,13 +4453,13 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                         }
 
                         // Search - '/' key starts search overlay
-                        crossterm::event::KeyCode::Char('/') => {
+                        (Some(Action::OpenSearch), _) => {
                             app.search_state.activate();
                             app.focus = FocusTarget::MainContent;
                         }
 
                         // Help
-                        crossterm::event::KeyCode::Char('?') => {
+                        (Some(Action::ToggleHelp), _) => {
                             if app.help_content.is_some() {
                                 app.help_content = None;
                                 app.help_state = None;
@@ -4463,7 +4469,9 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                             }
                         }
                         // Backspace - browser back navigation
-                        crossterm::event::KeyCode::Backspace if app.nav_stack.can_go_back() => {
+                        (_, crossterm::event::KeyCode::Backspace)
+                            if app.nav_stack.can_go_back() =>
+                        {
                             app.nav_stack.back();
                             if let Some(entry) = app.nav_stack.current().cloned() {
                                 use joshify::state::navigation_stack::NavigationEntry;
@@ -4511,7 +4519,7 @@ async fn run_with_args(args: CliArgs) -> Result<()> {
                                 app.scroll_offset = 0;
                             }
                         }
-                        crossterm::event::KeyCode::Esc => {
+                        (_, crossterm::event::KeyCode::Esc) => {
                             app.show_queue = false;
                             app.help_content = None;
                             app.help_state = None;
