@@ -4,6 +4,7 @@
 
 use super::load_coordinator::{LoadAction, LoadCoordinator, LoadResult};
 use super::player_state::PlayerState;
+use super::status::{StatusLevel, StatusMessage};
 use crate::album_art::AlbumArtCache;
 use ratatui::layout::Rect;
 
@@ -152,7 +153,7 @@ pub struct AppState {
     /// Current playback state
     pub player_state: PlayerState,
     /// Status message (shown at top)
-    pub status_message: Option<String>,
+    pub status_message: Option<StatusMessage>,
     /// Current focus target for Tab navigation
     pub focus: FocusTarget,
     /// Show queue overlay
@@ -180,6 +181,26 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// Show a status message; its lifetime is decided by `level`.
+    pub fn set_status(&mut self, level: StatusLevel, text: impl Into<String>, now_ms: u64) {
+        self.status_message = Some(match level {
+            StatusLevel::Info => StatusMessage::info(text, now_ms),
+            StatusLevel::Warn => StatusMessage::warn(text, now_ms),
+            StatusLevel::Error => StatusMessage::error(text, now_ms),
+        });
+    }
+
+    /// Drop the status message once it has expired.
+    pub fn expire_status(&mut self, now_ms: u64) {
+        if self
+            .status_message
+            .as_ref()
+            .is_some_and(|m| m.is_expired(now_ms))
+        {
+            self.status_message = None;
+        }
+    }
+
     pub fn new() -> Self {
         Self {
             selected_nav: NavItem::Home,
@@ -456,5 +477,30 @@ impl AppState {
 impl Default for AppState {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+
+    #[test]
+    fn info_status_clears_after_expiry() {
+        let mut state = AppState::new();
+        state.set_status(StatusLevel::Info, "hi", 1_000);
+        state.expire_status(2_000);
+        assert!(state.status_message.is_some());
+        state.expire_status(5_000);
+        assert!(state.status_message.is_none());
+    }
+
+    #[test]
+    fn error_status_persists_until_replaced() {
+        let mut state = AppState::new();
+        state.set_status(StatusLevel::Error, "boom", 0);
+        state.expire_status(u64::MAX);
+        assert_eq!(state.status_message.as_ref().unwrap().text, "boom");
+        state.set_status(StatusLevel::Info, "ok", 10);
+        assert_eq!(state.status_message.as_ref().unwrap().text, "ok");
     }
 }

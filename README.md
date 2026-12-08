@@ -283,6 +283,10 @@ Joshify probes the audio device at startup and tells you in the status bar when
 it has fallen back to remote-only, rather than claiming local playback and
 playing silence.
 
+The status bar is always visible on the top row with a `? help` hint at the
+right. Info messages disappear after 4 seconds and warnings after 6; errors stay
+until replaced.
+
 ## 🎮 Quick Start
 
 ### Interactive Mode
@@ -384,6 +388,16 @@ Press `T` to cycle through themes:
 | Nord | Arctic North blue theme |
 | Tokyo Night | Dark blue-purple theme |
 | Dracula | Classic dark theme |
+
+## Logging
+
+Joshify appends to `~/.cache/joshify/joshify.log` (mode 0600), so the previous
+session's log is still there after a crash. The default level is `INFO` for
+joshify and `WARN` for dependencies. Set `RUST_LOG` to change it, for example
+`RUST_LOG=joshify=debug joshify`.
+
+Log lines are written on a background thread, and at startup a log larger than
+10 MB is rotated (up to 5 older files are kept).
 
 ## 📚 Documentation
 
