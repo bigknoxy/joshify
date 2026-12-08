@@ -389,6 +389,13 @@ Press `T` to cycle through themes:
 | Tokyo Night | Dark blue-purple theme |
 | Dracula | Classic dark theme |
 
+## Logging
+
+Joshify appends to `~/.cache/joshify/joshify.log` (mode 0600), so the previous
+session's log is still there after a crash. The default level is `INFO` for
+joshify and `WARN` for dependencies. Set `RUST_LOG` to change it, for example
+`RUST_LOG=joshify=debug joshify`.
+
 ## 📚 Documentation
 
 - [VHS Usage Guide](docs/VHS_USAGE.md) - Visual testing documentation

@@ -92,6 +92,32 @@ pub fn default_log_dir() -> PathBuf {
         .join(LOG_DIR)
 }
 
+/// Open (creating if needed) the append-only log file in `dir`.
+///
+/// Existing content is kept so the previous session's log survives a restart.
+pub fn open_log_file(dir: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::create_dir_all(dir)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+
+    options.open(dir.join(LOG_FILE))
+}
+
+/// Log filter directive: `RUST_LOG` when set and non-empty, else INFO for
+/// joshify and WARN for dependencies.
+pub fn default_filter(rust_log: Option<&str>) -> String {
+    match rust_log {
+        Some(s) if !s.is_empty() => s.to_string(),
+        _ => "joshify=info,warn".to_string(),
+    }
+}
+
 /// Get current log file path
 pub fn log_file_path() -> PathBuf {
     default_log_dir().join(LOG_FILE)
@@ -430,5 +456,42 @@ mod tests {
 
         rotate_logs(log_dir)?;
         Ok(())
+    }
+
+    #[test]
+    fn log_file_is_appended_not_truncated() {
+        use std::io::Write;
+        let tmp = TempDir::new().unwrap();
+        let mut file = open_log_file(tmp.path()).unwrap();
+        file.write_all(b"a\n").unwrap();
+        drop(file);
+
+        let mut file = open_log_file(tmp.path()).unwrap();
+        file.write_all(b"b\n").unwrap();
+        drop(file);
+
+        let content = fs::read_to_string(tmp.path().join(LOG_FILE)).unwrap();
+        assert_eq!(content, "a\nb\n");
+    }
+
+    #[test]
+    fn default_filter_is_info() {
+        assert_eq!(default_filter(None), "joshify=info,warn");
+        assert_eq!(default_filter(Some("")), "joshify=info,warn");
+    }
+
+    #[test]
+    fn rust_log_overrides_default() {
+        assert_eq!(default_filter(Some("debug")), "debug");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn log_file_is_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = TempDir::new().unwrap();
+        let file = open_log_file(tmp.path()).unwrap();
+        let metadata = file.metadata().unwrap();
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
     }
 }
